@@ -8,7 +8,20 @@ Scan, audit, inspect, and safely clean the space eaten by simulators, emulators,
 
 ## Install
 
-From source (Go 1.27.4+):
+### Prebuilt binary (macOS, Linux)
+
+Download the archive for your platform from the [latest release](https://github.com/ChafikGhourabi/devsweep/releases/latest), then verify and unpack it. With the GitHub CLI (replace the version and platform: `darwin_arm64`, `darwin_amd64`, `linux_amd64`, `linux_arm64`):
+
+```sh
+gh release download v0.2.0 -R ChafikGhourabi/devsweep -p '*darwin_arm64.tar.gz' -p checksums.txt
+shasum -a 256 -c checksums.txt --ignore-missing
+gh attestation verify devsweep_*_darwin_arm64.tar.gz -R ChafikGhourabi/devsweep
+tar xzf devsweep_*_darwin_arm64.tar.gz && ./devsweep version
+```
+
+`gh attestation verify` proves the archive was built by this repository's release workflow. If you downloaded with a browser on macOS, clear the quarantine flag first: `xattr -d com.apple.quarantine devsweep`.
+
+### From source (Go 1.27.4+)
 
 ```sh
 go install github.com/ChafikGhourabi/devsweep/cmd/devsweep@latest
