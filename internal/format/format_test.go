@@ -1,6 +1,7 @@
 package format
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -26,5 +27,13 @@ func TestFormatAge(t *testing.T) {
 		if got := Age(in); got != want {
 			t.Errorf("Age(%v) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestTable(t *testing.T) {
+	var b strings.Builder
+	Table(&b, [][]string{{"A", "BBB"}, {"AAAA", "B"}})
+	if want := "A     BBB\nAAAA  B\n"; b.String() != want {
+		t.Fatalf("%q", b.String())
 	}
 }

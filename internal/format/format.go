@@ -3,6 +3,8 @@ package format
 
 import (
 	"fmt"
+	"io"
+	"text/tabwriter"
 	"time"
 )
 
@@ -44,4 +46,19 @@ func Age(d time.Duration) string {
 	default:
 		return fmt.Sprintf("%dy", days/365)
 	}
+}
+
+// Table writes rows as left-aligned columns separated by two spaces.
+func Table(w io.Writer, rows [][]string) {
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	for _, r := range rows {
+		for i, c := range r {
+			if i > 0 {
+				fmt.Fprint(tw, "\t")
+			}
+			fmt.Fprint(tw, c)
+		}
+		fmt.Fprintln(tw)
+	}
+	tw.Flush()
 }
