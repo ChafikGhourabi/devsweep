@@ -1,0 +1,46 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+version: 2
+
+project_name: devsweep
+
+before:
+  hooks:
+    - go mod download
+
+builds:
+  - id: devsweep
+    main: ./cmd/devsweep
+    binary: devsweep
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/ChafikGhourabi/devsweep/internal/cli.Version={{ .Version }}
+      - -X github.com/ChafikGhourabi/devsweep/internal/cli.Commit={{ .ShortCommit }}
+      - -X github.com/ChafikGhourabi/devsweep/internal/cli.Date={{ .CommitDate }}
+    mod_timestamp: "{{ .CommitTimestamp }}" # reproducible builds
+
+archives:
+  - id: devsweep
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+# release-please writes the release notes and CHANGELOG.
+changelog:
+  disable: true
+
+release:
+  # release-please already created the GitHub Release; only attach assets.
+  mode: keep-existing
+  replace_existing_artifacts: true

@@ -1,0 +1,63 @@
+# Contributing to devsweep
+
+Thanks for helping. The most valuable contribution is usually a **new rule**: a
+place where some developer tool leaves gigabytes behind.
+
+## Adding a rule
+
+Built-in rules live in `internal/rules/builtin/*.yaml`, grouped by category
+(`apple`, `android`, `package-caches`, `editors`, `ai-tools`, `other`).
+
+```yaml
+- id: uv-cache                 # lowercase, digits, dashes; unique
+  name: uv cache
+  category: package-caches
+  risk: safe                   # safe | review | backup (see below)
+  paths:
+    - command: [uv, cache, dir]  # ask the tool first…
+    - "~/.cache/uv"              # …fall back to static paths
+    - path: "~/Library/Caches/uv"
+      os: [darwin]
+  clean:
+    command: [uv, cache, prune]  # prefer the tool's own cleaner
+  busy:
+    processes: ["uv "]           # substring of a running command line
+  notes: Rebuilt on next install.
+```
+
+Choosing `risk`:
+
+- **safe**: regenerates by itself (caches, build output).
+- **review**: recoverable but costs time (emulators, old archives, unused images).
+- **backup**: cannot be regenerated (databases, volumes, history). These are moved to trash, never deleted outright.
+
+Add the rule to the fake-home test in `internal/rules/builtin_test.go` when it
+needs a new fixture. You can try a rule without rebuilding by dropping it in
+`~/.config/devsweep/rules/` and running `devsweep audit`.
+
+## Development
+
+```sh
+go test -race ./...          # tests
+golangci-lint run ./...      # lint (v2; config in .golangci.yml)
+GOOS=linux go build ./...    # must also build for Linux
+goreleaser release --snapshot --clean   # full release build into dist/, nothing published
+```
+
+Tests must not touch your real home directory: build fixtures in `t.TempDir()`
+and inject a fake `execx.Runner` instead of calling real tools.
+
+## Commits and pull requests
+
+- Use [Conventional Commits](https://www.conventionalcommits.org/): `feat: …`,
+  `fix: …`, `perf: …`, `docs: …`, `ci: …`, `chore: …`, `test: …`, `refactor: …`.
+  `feat` and `fix` drive the version number and the CHANGELOG, so pick them carefully.
+- PRs must pass CI (tests on macOS and Linux, lint, vulnerability check) and be
+  up to date with `main` before merging.
+
+## Releases
+
+Releases are automated with release-please and GoReleaser. After merges to
+`main`, a "chore(main): release x.y.z" PR keeps the next version and CHANGELOG
+up to date. Merging it tags the release, publishes binaries for macOS and Linux
+(amd64 and arm64) with checksums and signed build-provenance attestations.

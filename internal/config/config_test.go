@@ -40,8 +40,12 @@ func TestLoadCreatesDefault(t *testing.T) {
 
 func TestLoadReadsExisting(t *testing.T) {
 	d := dirs(t)
-	os.MkdirAll(d.Config, 0o755)
-	os.WriteFile(filepath.Join(d.Config, "config.yaml"), []byte("stale_days: 10\nrules_dir: /r\n"), 0o644)
+	if err := os.MkdirAll(d.Config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d.Config, "config.yaml"), []byte("stale_days: 10\nrules_dir: /r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	c, err := Load(d)
 	if err != nil {
 		t.Fatal(err)

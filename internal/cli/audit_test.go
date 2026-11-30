@@ -181,7 +181,7 @@ func skipFixture(t *testing.T) Deps {
 	if err := os.Chmod(locked, 0); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
 	if err := os.MkdirAll(filepath.Join(home, "ign"), 0o755); err != nil {
 		t.Fatal(err)
 	}
