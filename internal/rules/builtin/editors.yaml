@@ -1,0 +1,59 @@
+- id: vscode-cache
+  name: VS Code cache
+  category: editors
+  risk: safe
+  paths:
+    - path: "~/Library/Application Support/Code/Cache"
+      os: [darwin]
+    - path: "~/Library/Application Support/Code/CachedData"
+      os: [darwin]
+    - path: "~/Library/Application Support/Code/CachedExtensionVSIXs"
+      os: [darwin]
+    - path: "~/Library/Application Support/Code/logs"
+      os: [darwin]
+    - path: "~/.config/Code/Cache"
+      os: [linux]
+    - path: "~/.config/Code/CachedData"
+      os: [linux]
+    - path: "~/.config/Code/CachedExtensionVSIXs"
+      os: [linux]
+    - path: "~/.config/Code/logs"
+      os: [linux]
+  busy:
+    processes: ["Code Helper", "/code"]
+
+- id: cursor-cache
+  name: Cursor cache
+  category: editors
+  risk: safe
+  paths:
+    - path: "~/Library/Application Support/Cursor/Cache"
+      os: [darwin]
+    - path: "~/Library/Application Support/Cursor/CachedData"
+      os: [darwin]
+    - path: "~/Library/Application Support/Cursor/CachedExtensionVSIXs"
+      os: [darwin]
+    - path: "~/Library/Application Support/Cursor/logs"
+      os: [darwin]
+    - path: "~/.config/Cursor/Cache"
+      os: [linux]
+    - path: "~/.config/Cursor/CachedData"
+      os: [linux]
+    - path: "~/.config/Cursor/CachedExtensionVSIXs"
+      os: [linux]
+    - path: "~/.config/Cursor/logs"
+      os: [linux]
+  busy:
+    processes: ["Cursor Helper"]
+
+- id: jetbrains-cache
+  name: JetBrains caches
+  category: editors
+  risk: safe
+  paths:
+    - path: "~/Library/Caches/JetBrains"
+      os: [darwin]
+    - path: "~/Library/Logs/JetBrains"
+      os: [darwin]
+    - path: "~/.cache/JetBrains"
+      os: [linux]

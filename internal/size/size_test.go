@@ -1,0 +1,318 @@
+package size
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func writeFile(t *testing.T, path string, n int) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, make([]byte, n), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMeasureCountsAllocated(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.bin"), 1<<20)
+	res, err := Measure(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Bytes < 1<<20 || res.Files != 1 {
+		t.Fatalf("got bytes=%d files=%d", res.Bytes, res.Files)
+	}
+	if res.NewestMod.IsZero() {
+		t.Fatal("NewestMod not set")
+	}
+}
+
+func TestMeasureHardLinks(t *testing.T) {
+	single := t.TempDir()
+	writeFile(t, filepath.Join(single, "a.bin"), 1<<20)
+	want, err := Measure(single, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.bin"), 1<<20)
+	if err := os.Link(filepath.Join(root, "a.bin"), filepath.Join(root, "b.bin")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Measure(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Bytes != want.Bytes {
+		t.Fatalf("hard link double counted: got %d want %d", got.Bytes, want.Bytes)
+	}
+}
+
+func TestMeasureSymlinks(t *testing.T) {
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "big.bin"), 1<<20)
+	root := t.TempDir()
+	sub := filepath.Join(root, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root, filepath.Join(sub, "loop")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "big.bin"), filepath.Join(sub, "link")); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Measure(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Bytes >= 1<<20 {
+		t.Fatalf("symlink followed: %d", res.Bytes)
+	}
+}
+
+func TestMeasureUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root")
+	}
+	root := t.TempDir()
+	locked := filepath.Join(root, "locked")
+	writeFile(t, filepath.Join(locked, "x.bin"), 1024)
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	res, err := Measure(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, p := range res.Unreadable {
+		if p == locked {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("Unreadable %v does not contain %s", res.Unreadable, locked)
+	}
+}
+
+func TestMeasureExclude(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "owned", "big.bin"), 1<<20)
+	res, err := Measure(root, Options{Exclude: []string{filepath.Join(root, "owned")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Bytes >= 1<<20 {
+		t.Fatalf("exclude ignored: %d", res.Bytes)
+	}
+}
+
+func TestMeasureExcludeIsExactPath(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "bc", "big.bin"), 1<<20)
+	res, err := Measure(root, Options{Exclude: []string{filepath.Join(root, "b")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Bytes < 1<<20 {
+		t.Fatalf("prefix match wrongly excluded sibling: %d", res.Bytes)
+	}
+}
+
+func TestMeasureSkip(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "cloud", "big.bin"), 1<<20)
+	res, err := Measure(root, Options{Skip: []string{filepath.Join(root, "cloud")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Bytes >= 1<<20 {
+		t.Fatalf("skip ignored: %d", res.Bytes)
+	}
+}
+
+func TestMeasureSharedSeen(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(a, "shared.bin"), 1<<20)
+	if err := os.Link(filepath.Join(a, "shared.bin"), filepath.Join(b, "shared.bin")); err != nil {
+		t.Fatal(err)
+	}
+	seen := NewInodeSet()
+	first, err := Measure(a, Options{Seen: seen})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Measure(b, Options{Seen: seen})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Bytes < 1<<20 {
+		t.Fatalf("first should count shared file: %d", first.Bytes)
+	}
+	if second.Bytes >= 1<<20 {
+		t.Fatalf("second counted shared file again: %d", second.Bytes)
+	}
+}
+
+func TestMeasureRegularFileRoot(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "f.bin")
+	writeFile(t, f, 1<<20)
+	res, err := Measure(f, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Bytes < 1<<20 || res.Files != 1 {
+		t.Fatalf("got %+v", res)
+	}
+}
+
+func TestMeasureMissing(t *testing.T) {
+	_, err := Measure(filepath.Join(t.TempDir(), "nope"), Options{})
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestMeasureWorkersOne(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 5; i++ {
+		for j := 0; j < 5; j++ {
+			writeFile(t, filepath.Join(root, "d"+string(rune('a'+i)), "e"+string(rune('a'+j)), "f.bin"), 4096)
+		}
+	}
+	want, err := Measure(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Measure(root, Options{Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Bytes != want.Bytes || got.Files != want.Files || got.Files != 25 {
+		t.Fatalf("got %+v want %+v", got, want)
+	}
+}
+
+func TestMeasureWideDeepExact(t *testing.T) {
+	root := t.TempDir()
+	var files int64
+	var walk func(dir string, level int)
+	walk = func(dir string, level int) {
+		writeFile(t, filepath.Join(dir, "f.bin"), 100+level)
+		files++
+		if level == 3 {
+			return
+		}
+		for i := 0; i < 30; i++ {
+			if level == 2 && i >= 3 {
+				break
+			}
+			walk(filepath.Join(dir, "d"+string(rune('a'+i%26))+string(rune('a'+i/26))), level+1)
+		}
+	}
+	walk(root, 1)
+
+	var want int64
+	err := filepath.WalkDir(root, func(p string, _ os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		b, _, _, _, _ := statInfo(fi)
+		want += b
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []int{0, 1, 3} {
+		res, err := Measure(root, Options{Workers: w})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Bytes != want || res.Files != files {
+			t.Fatalf("workers=%d bytes=%d want %d files=%d want %d", w, res.Bytes, want, res.Files, files)
+		}
+	}
+}
+
+func TestMeasureNoExecDirUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root")
+	}
+	root := t.TempDir()
+	d := filepath.Join(root, "noexec")
+	writeFile(t, filepath.Join(d, "x.bin"), 1024)
+	if err := os.Chmod(d, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(d, 0o755) })
+	res, err := Measure(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range res.Unreadable {
+		if p == d {
+			return
+		}
+	}
+	t.Fatalf("Unreadable %v missing %s", res.Unreadable, d)
+}
+
+func TestMeasureBreakdown(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a", "x", "f"), 3<<20)
+	writeFile(t, filepath.Join(root, "a", "x", "deep", "g"), 1<<20)
+	writeFile(t, filepath.Join(root, "a", "y", "f"), 1<<20)
+	writeFile(t, filepath.Join(root, "b", "f"), 2<<20)
+	writeFile(t, filepath.Join(root, "big.bin"), 1<<20)
+
+	whole := func(p string) int64 {
+		r, err := Measure(p, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Bytes
+	}
+	res, err := Measure(root, Options{Breakdown: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"a", "a/x", "a/y", "b", "big.bin"} {
+		p := filepath.Join(root, rel)
+		if got, want := res.Dirs[p], whole(p); got != want {
+			t.Errorf("Dirs[%s] = %d, want %d", rel, got, want)
+		}
+	}
+	if _, ok := res.Dirs[filepath.Join(root, "a", "x", "deep")]; ok {
+		t.Error("depth 3 dir recorded with Breakdown 2")
+	}
+	if len(res.Dirs) != 5 {
+		t.Errorf("Dirs = %v", res.Dirs)
+	}
+	var sum int64
+	for _, rel := range []string{"a", "b", "big.bin"} {
+		sum += res.Dirs[filepath.Join(root, rel)]
+	}
+	rootFi, _ := os.Lstat(root)
+	own, _, _, _, _ := statInfo(rootFi)
+	if sum != res.Bytes-own {
+		t.Errorf("depth-1 sum %d != Bytes %d - root own %d", sum, res.Bytes, own)
+	}
+	off, _ := Measure(root, Options{})
+	if off.Dirs != nil {
+		t.Error("Dirs set with Breakdown 0")
+	}
+}

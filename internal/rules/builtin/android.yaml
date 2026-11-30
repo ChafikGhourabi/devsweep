@@ -1,0 +1,25 @@
+- id: gradle-caches
+  name: Gradle caches
+  category: android
+  risk: safe
+  paths:
+    - path: "~/.gradle/caches"
+  notes: Re-downloaded on next build
+
+- id: gradle-wrapper-dists
+  name: Gradle wrapper distributions
+  category: android
+  risk: safe
+  paths:
+    - path: "~/.gradle/wrapper/dists"
+
+- id: android-system-images
+  name: Android system images
+  category: android
+  risk: review
+  paths:
+    - path: "~/Library/Android/sdk/system-images"
+      os: [darwin]
+    - path: "~/Android/Sdk/system-images"
+      os: [linux]
+  notes: Emulators using them stop booting

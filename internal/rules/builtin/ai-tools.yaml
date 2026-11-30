@@ -1,0 +1,32 @@
+- id: claude-mem
+  name: claude-mem
+  category: ai-tools
+  risk: backup
+  paths:
+    - path: "~/.claude-mem"
+    - path: "~/.claude/projects/*claude-mem-observer-sessions"
+  busy:
+    processes: [worker-service]
+    ports: [37777]
+  notes: "Stop it first: npx claude-mem stop"
+
+- id: claude-projects
+  name: Claude Code transcripts
+  category: ai-tools
+  risk: backup
+  each_child: true
+  min_age_days: 30
+  paths:
+    - path: "~/.claude/projects"
+  notes: Claude Code session transcripts
+
+- id: claude-desktop-vm
+  name: Claude Desktop VM bundles
+  category: ai-tools
+  platforms: [darwin]
+  risk: review
+  paths:
+    - path: "~/Library/Application Support/Claude/vm_bundles"
+  busy:
+    processes: ["Claude.app"]
+  notes: Re-downloaded when needed
