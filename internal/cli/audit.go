@@ -111,10 +111,10 @@ func printAudit(out io.Writer, rep audit.Report, now time.Time) {
 		switch {
 		case strings.HasPrefix(sk.Reason, "not readable"):
 			fmt.Fprintf(out, "not readable: %s %s\n", sk.RuleID, strings.TrimPrefix(sk.Reason, "not readable: "))
-		case sk.Reason == "ignored":
-			fmt.Fprintf(out, "ignored: %s\n", sk.RuleID)
-		default:
+		case sk.Reason == "not found":
 			notFound++
+		default:
+			fmt.Fprintf(out, "%s: %s\n", sk.Reason, sk.RuleID)
 		}
 	}
 	if notFound > 0 {

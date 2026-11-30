@@ -322,3 +322,66 @@ func TestAuditEachChildReadDirError(t *testing.T) {
 		t.Fatalf("%+v", rep.Skipped)
 	}
 }
+
+func skipReasons(rep Report, id string) []string {
+	var r []string
+	for _, sk := range rep.Skipped {
+		if sk.RuleID == id {
+			r = append(r, sk.Reason)
+		}
+	}
+	return r
+}
+
+func TestAuditIgnoreSubpathExcluded(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "uv", "keep", "f"), mib)
+	write(t, filepath.Join(home, "uv", "sub", "f"), 3*mib)
+	e := env(home)
+	e.Ignore = []string{filepath.Join(home, "uv", "sub")}
+	rep := Run(context.Background(), []rules.Rule{rule("uv", "c", rules.Safe, "~/uv")}, e)
+	it, ok := byID(rep, "uv")
+	if !ok || !near(it.Bytes, mib) {
+		t.Fatalf("%+v", rep.Items)
+	}
+}
+
+func TestAuditSkipEmpty(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "e"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rep := Run(context.Background(), []rules.Rule{rule("e", "c", rules.Safe, "~/e")}, env(home))
+	if got := skipReasons(rep, "e"); len(got) != 1 || got[0] != "empty" {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestAuditSkipNewerThan(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "c", "a", "f"), mib)
+	write(t, filepath.Join(home, "c", "b", "f"), mib)
+	r := rule("c", "x", rules.Review, "~/c")
+	r.EachChild, r.MinAgeDays = true, 30
+	rep := Run(context.Background(), []rules.Rule{r}, env(home))
+	if len(rep.Items) != 0 {
+		t.Fatalf("%+v", rep.Items)
+	}
+	if got := skipReasons(rep, "c"); len(got) != 1 || got[0] != "newer than 30 days" {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestAuditSkipOwnedBy(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "d", "f"), mib)
+	rep := Run(context.Background(), []rules.Rule{
+		rule("first", "c", rules.Safe, "~/d"), rule("second", "c", rules.Safe, "~/d"),
+	}, env(home))
+	if got := skipReasons(rep, "second"); len(got) != 1 || got[0] != "owned by first" {
+		t.Fatalf("%v", got)
+	}
+	if got := skipReasons(rep, "first"); len(got) != 0 {
+		t.Fatalf("%v", got)
+	}
+}

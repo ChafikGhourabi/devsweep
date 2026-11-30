@@ -94,27 +94,31 @@ func tildeSource(s, home string) string {
 	return tilde(s, home)
 }
 
-// printSkipped explains a rule that produced no item; false if x is not such a rule.
+// printSkipped prints the definition of a rule that produced no item, with
+// the reasons it was skipped; false if x is not a known rule id.
 func printSkipped(out io.Writer, rs []rules.Rule, skips []audit.Skip, x string) bool {
-	var reasons []string
-	for _, sk := range skips {
-		if sk.RuleID == x {
-			reasons = append(reasons, sk.Reason)
-		}
-	}
-	if len(reasons) == 0 {
-		return false
-	}
 	for _, r := range rs {
-		if r.ID == x {
-			fmt.Fprintf(out, "%s (%s)\n  risk:     %s\n", r.Name, r.ID, r.Risk)
-			if r.Notes != "" {
-				fmt.Fprintf(out, "  why:      %s\n", strings.TrimSpace(r.Notes))
+		if r.ID != x {
+			continue
+		}
+		fmt.Fprintf(out, "%s (%s)\n  category: %s\n  risk:     %s\n", r.Name, r.ID, r.Category, r.Risk)
+		if r.Notes != "" {
+			fmt.Fprintf(out, "  why:      %s\n", strings.TrimSpace(r.Notes))
+		}
+		fmt.Fprintln(out, "  paths:")
+		for _, p := range r.Paths {
+			if p.Path != "" {
+				fmt.Fprintf(out, "    %s\n", p.Path)
+			} else {
+				fmt.Fprintf(out, "    (command) %s\n", strings.Join(p.Command, " "))
 			}
 		}
+		for _, sk := range skips {
+			if sk.RuleID == x {
+				fmt.Fprintf(out, "%s: %s\n", x, sk.Reason)
+			}
+		}
+		return true
 	}
-	for _, reason := range reasons {
-		fmt.Fprintf(out, "%s: %s\n", x, reason)
-	}
-	return true
+	return false
 }

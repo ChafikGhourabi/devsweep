@@ -8,7 +8,7 @@ Scan, audit, inspect, and safely clean the space eaten by simulators, emulators,
 
 ## Install
 
-From source (Go 1.27+):
+From source (Go 1.27.4+):
 
 ```sh
 go install github.com/ChafikGhourabi/devsweep/cmd/devsweep@latest
@@ -24,7 +24,7 @@ go install github.com/ChafikGhourabi/devsweep/cmd/devsweep@latest
 | `devsweep rules list [--all]` | Rules that apply to this OS (all with `--all`) and where they come from. |
 | `devsweep doctor` | OS, config and state locations, loaded rules (and skipped invalid ones), external tools found. |
 
-devsweep never modifies anything you own. It reads sizes, runs only read-only helper commands, and does not need Full Disk Access (protected folders are skipped).
+devsweep never modifies anything you own (it only creates its own config file at `~/.config/devsweep/config.yaml`). It reads sizes, runs only read-only helper commands, and does not need Full Disk Access (protected folders are skipped).
 
 ## Sample `audit` output
 
