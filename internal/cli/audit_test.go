@@ -1,0 +1,326 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ChafikGhourabi/devsweep/internal/audit"
+	"github.com/ChafikGhourabi/devsweep/internal/execx"
+	"github.com/ChafikGhourabi/devsweep/internal/paths"
+	"github.com/ChafikGhourabi/devsweep/internal/rules"
+)
+
+func fixture(t *testing.T) (Deps, string) {
+	t.Helper()
+	home := t.TempDir()
+	for _, f := range []string{".cache/uv/a.bin", ".gradle/caches/b.bin", ".claude-mem/c.bin"} {
+		p := filepath.Join(home, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, make([]byte, 1<<20), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := &audit.Env{Home: home, GOOS: runtime.GOOS, Getenv: func(string) string { return "" },
+		Runner: &execx.FakeRunner{Missing: map[string]bool{}}, Now: time.Now()}
+	dirs := &paths.Dirs{Home: home, Config: filepath.Join(home, "cfg"), State: filepath.Join(home, "state")}
+	return Deps{Env: env, Dirs: dirs}, home
+}
+
+func run(t *testing.T, deps Deps, args ...string) (string, string, error) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	cmd := NewRootCmdWith(&out, deps)
+	cmd.SetErr(&errb)
+	cmd.SetArgs(args)
+	err := cmd.Execute()
+	return out.String(), errb.String(), err
+}
+
+func TestAuditText(t *testing.T) {
+	deps, _ := fixture(t)
+	out, _, err := run(t, deps, "audit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"package-caches", "uv cache", "uv cache prune", "safe ~"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestAuditJSON(t *testing.T) {
+	deps, _ := fixture(t)
+	out, _, err := run(t, deps, "audit", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep audit.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.Items) < 1 {
+		t.Fatalf("%v %d\n%s", err, len(rep.Items), out)
+	}
+}
+
+func TestAuditCategoryFilter(t *testing.T) {
+	deps, _ := fixture(t)
+	all, _, _ := run(t, deps, "audit", "--json")
+	var full audit.Report
+	if err := json.Unmarshal([]byte(all), &full); err != nil {
+		t.Fatal(err)
+	}
+	cats := map[string]bool{}
+	for _, it := range full.Items {
+		cats[it.Category] = true
+	}
+	if len(cats) < 2 {
+		t.Fatalf("fixture needs 2 categories: %v", cats)
+	}
+	out, _, err := run(t, deps, "audit", "--category", "package-caches", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep audit.Report
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.Items) == 0 || len(rep.Items) >= len(full.Items) {
+		t.Fatalf("%v %d/%d", err, len(rep.Items), len(full.Items))
+	}
+	var sum, tot int64
+	for _, it := range rep.Items {
+		if it.Category != "package-caches" {
+			t.Errorf("unexpected %s", it.Category)
+		}
+		sum += it.Bytes
+	}
+	for _, v := range rep.Totals {
+		tot += v
+	}
+	if sum != tot {
+		t.Errorf("totals %d != shown %d", tot, sum)
+	}
+	for _, sk := range rep.Skipped {
+		if sk.Category != "package-caches" {
+			t.Errorf("skip not filtered: %+v", sk)
+		}
+	}
+	txt, _, _ := run(t, deps, "audit", "--category", "nope")
+	if !strings.Contains(txt, "safe ~0 B · review ~0 B · backup ~0 B") || strings.Contains(txt, "uv cache") {
+		t.Errorf("%s", txt)
+	}
+	js, _, _ := run(t, deps, "audit", "--category", "nope", "--json")
+	var none audit.Report
+	if err := json.Unmarshal([]byte(js), &none); err != nil || len(none.Items) != 0 {
+		t.Errorf("%v %+v", err, none.Items)
+	}
+}
+
+func TestAuditFooterFull(t *testing.T) {
+	deps, _ := fixture(t)
+	out, _, _ := run(t, deps, "audit")
+	re := regexp.MustCompile(`safe ~[^ ]+ [kMG]?B · review ~[^ ]+ [kMG]?B · backup ~[^ ]+ [kMG]?B \(backup items move to trash; they free space only when purged\)`)
+	if !re.MatchString(out) {
+		t.Errorf("%s", out)
+	}
+}
+
+type stubBusy struct{}
+
+func (stubBusy) Check(context.Context, rules.BusySpec) (bool, string) { return true, "stub busy" }
+
+func TestAuditBusyHow(t *testing.T) {
+	deps, _ := fixture(t)
+	deps.Env.Busy = stubBusy{}
+	out, _, _ := run(t, deps, "audit")
+	if !strings.Contains(out, "in use: stub busy") {
+		t.Errorf("%s", out)
+	}
+}
+
+func TestRulesListAll(t *testing.T) {
+	deps, _ := fixture(t)
+	other := "linux"
+	if runtime.GOOS == "linux" {
+		other = "darwin"
+	}
+	deps.Rules = []rules.Rule{
+		{ID: "here", Name: "here", Category: "c", Risk: rules.Safe},
+		{ID: "elsewhere", Name: "e", Category: "c", Risk: rules.Safe, Platforms: []string{other}},
+	}
+	def, _, _ := run(t, deps, "rules", "list")
+	all, _, _ := run(t, deps, "rules", "list", "--all")
+	if strings.Contains(def, "elsewhere") || !strings.Contains(def, "here") || !strings.Contains(all, "elsewhere") {
+		t.Errorf("default:\n%s\nall:\n%s", def, all)
+	}
+}
+
+func TestInspectCategory(t *testing.T) {
+	deps, _ := fixture(t)
+	out, _, err := run(t, deps, "inspect", "package-caches")
+	if err != nil || !strings.Contains(out, "uv cache") || strings.Contains(out, "claude-mem") {
+		t.Errorf("%v\n%s", err, out)
+	}
+}
+
+func skipFixture(t *testing.T) Deps {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	deps, home := fixture(t)
+	locked := filepath.Join(home, "locked")
+	if err := os.MkdirAll(filepath.Join(locked, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	if err := os.MkdirAll(filepath.Join(home, "ign"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	deps.Env.Ignore = []string{filepath.Join(home, "ign")}
+	deps.Rules = []rules.Rule{
+		{ID: "locked-rule", Name: "Locked", Category: "c", Risk: rules.Review, Notes: "why locked",
+			EachChild: true, Paths: []rules.PathSpec{{Path: "~/locked"}}},
+		{ID: "ign-rule", Name: "Ign", Category: "c", Risk: rules.Safe, Paths: []rules.PathSpec{{Path: "~/ign"}}},
+		{ID: "gone-a", Name: "A", Category: "c", Risk: rules.Safe, Paths: []rules.PathSpec{{Path: "~/nope-a"}}},
+		{ID: "gone-b", Name: "B", Category: "c", Risk: rules.Safe, Paths: []rules.PathSpec{{Path: "~/nope-b"}}},
+	}
+	return deps
+}
+
+func TestAuditSkippedLines(t *testing.T) {
+	deps := skipFixture(t)
+	out, _, err := run(t, deps, "audit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"not readable: locked-rule ", "ignored: ign-rule", "2 rules not applicable here (tool or folder not found)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Index(out, "backup items move") > strings.Index(out, "not readable:") {
+		t.Errorf("skips must follow footer:\n%s", out)
+	}
+}
+
+func TestInspectSkippedRule(t *testing.T) {
+	deps := skipFixture(t)
+	out, _, err := run(t, deps, "inspect", "locked-rule")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"locked-rule: not readable", "Locked", "review", "why locked"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestInspectByID(t *testing.T) {
+	deps, home := fixture(t)
+	out, _, err := run(t, deps, "inspect", "uv-cache")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, filepath.Join(home, ".cache", "uv")) || !strings.Contains(out, "builtin") {
+		t.Errorf("%s", out)
+	}
+}
+
+func TestInspectUnknownExit1(t *testing.T) {
+	deps, _ := fixture(t)
+	_, _, err := run(t, deps, "inspect", "nope")
+	if err == nil || err.Error() != `no rule, item or category "nope"; see devsweep rules list` {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestRulesList(t *testing.T) {
+	deps, _ := fixture(t)
+	out, _, err := run(t, deps, "rules", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "uv-cache") || !strings.Contains(out, "builtin") {
+		t.Errorf("%s", out)
+	}
+}
+
+func TestDoctorInvalidUserRule(t *testing.T) {
+	deps, _ := fixture(t)
+	rd := filepath.Join(deps.Dirs.Config, "rules")
+	if err := os.MkdirAll(rd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bad := "id: x\nname: X\ncategory: c\nrisk: maybe\npaths: [\"~/x\"]\n"
+	if err := os.WriteFile(filepath.Join(rd, "bad.yaml"), []byte(bad), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := run(t, deps, "doctor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "skipped") || !strings.Contains(out, "bad.yaml") || !strings.Contains(out, "Full Disk Access: not required") {
+		t.Errorf("%s", out)
+	}
+	_, errOut, err := run(t, deps, "audit")
+	if err != nil || !strings.Contains(errOut, "warning: skipped invalid rule file") {
+		t.Errorf("%v %q", err, errOut)
+	}
+}
+
+func TestInspectEmptyRule(t *testing.T) {
+	deps, home := fixture(t)
+	if err := os.RemoveAll(filepath.Join(home, ".gradle", "caches", "b.bin")); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := run(t, deps, "inspect", "gradle-caches")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"gradle-caches", "risk:", "paths:", ".gradle/caches", "gradle-caches: empty"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	aud, _, err := run(t, deps, "audit")
+	if err != nil || !strings.Contains(aud, "empty: gradle-caches") {
+		t.Errorf("%v\n%s", err, aud)
+	}
+	if strings.Contains(aud, "rules not applicable here") && strings.Contains(aud, "empty: gradle-caches") {
+		// empty must not be counted as not applicable
+		if regexp.MustCompile(`\b1 rules not applicable`).MatchString(aud) {
+			t.Errorf("empty counted as not found:\n%s", aud)
+		}
+	}
+}
+
+func TestJSONContractSnakeCase(t *testing.T) {
+	deps, _ := fixture(t)
+	deps.Rules = []rules.Rule{{ID: "e", Name: "E", Category: "c", Risk: rules.Safe, Paths: []rules.PathSpec{{Path: "~/.cache/uv"}}}}
+	out, _, err := run(t, deps, "audit", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.Items) != 1 {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, k := range []string{"paths", "clean", "unreadable"} {
+		v, ok := rep.Items[0][k].([]any)
+		if !ok || (k != "paths" && len(v) != 0) {
+			t.Errorf("%s should be an array, got %#v", k, rep.Items[0][k])
+		}
+	}
+}

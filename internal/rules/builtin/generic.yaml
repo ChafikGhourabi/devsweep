@@ -1,0 +1,8 @@
+- id: unknown-cache
+  name: Unknown cache
+  category: other
+  risk: review
+  each_child: true
+  paths:
+    - path: "~/.cache"
+  notes: Unknown tool cache — check before deleting
