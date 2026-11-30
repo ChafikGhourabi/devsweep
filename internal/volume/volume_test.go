@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/ChafikGhourabi/devsweep/internal/execx"
@@ -38,7 +39,7 @@ func macRunner(t *testing.T, path string) *execx.FakeRunner {
 
 func TestGetMacInfo(t *testing.T) {
 	dir := t.TempDir()
-	s, err := Get(context.Background(), macRunner(t, dir), "darwin", dir)
+	s, err := Get(context.Background(), macRunner(t, mountPoint(dir)), "darwin", dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,8 +57,8 @@ func TestGetMacInfo(t *testing.T) {
 func TestGetMacInfoToolFails(t *testing.T) {
 	dir := t.TempDir()
 	r := &execx.FakeRunner{Err: map[string]error{
-		"diskutil info -plist " + dir:      errors.New("boom"),
-		"tmutil listlocalsnapshots " + dir: errors.New("boom"),
+		"diskutil info -plist " + mountPoint(dir):      errors.New("boom"),
+		"tmutil listlocalsnapshots " + mountPoint(dir): errors.New("boom"),
 	}}
 	s, err := Get(context.Background(), r, "darwin", dir)
 	if err != nil {
@@ -68,5 +69,33 @@ func TestGetMacInfoToolFails(t *testing.T) {
 	}
 	if s.Total == 0 {
 		t.Fatal("statfs values lost")
+	}
+}
+
+func TestGetUsesMountPoint(t *testing.T) {
+	dir := t.TempDir()
+	sub := dir + "/sub"
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mp := mountPoint(sub)
+	if mp == sub {
+		t.Skipf("mount point %q is not distinct from the path", mp)
+	}
+	r := macRunner(t, mp)
+	s, err := Get(context.Background(), r, "darwin", sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Path != sub {
+		t.Errorf("Path = %q, want %q", s.Path, sub)
+	}
+	if !s.HasMacInfo {
+		t.Errorf("HasMacInfo = false; calls: %v", r.Calls)
+	}
+	for _, c := range r.Calls {
+		if !strings.HasSuffix(c, " "+mp) {
+			t.Errorf("call %q not made with mount point %q", c, mp)
+		}
 	}
 }

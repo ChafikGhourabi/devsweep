@@ -55,7 +55,7 @@ func TestScanRecursesDepthFirst(t *testing.T) {
 	write(t, filepath.Join(root, "a", "y", "f"), 1*mib)
 	write(t, filepath.Join(root, "b", "f"), 2*mib)
 	r := run(t, Options{Root: root, Depth: 2, Limit: 5})
-	want := []string{"a", "a/x", "a/y", "b", "b/f"}
+	want := []string{"a", "a/x", "a/y", "b"}
 	if len(r.Top) != len(want) {
 		t.Fatalf("%+v", r.Top)
 	}
@@ -100,5 +100,24 @@ func TestScanFilesAppear(t *testing.T) {
 	r := run(t, Options{Root: root, Depth: 2, Limit: 5})
 	if len(r.Top) != 1 || r.Top[0].Path != filepath.Join(root, "big.bin") {
 		t.Errorf("%+v", r.Top)
+	}
+}
+
+func TestScanCountsSharedOnce(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "a", "f"), 2*mib)
+	if err := os.MkdirAll(filepath.Join(root, "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(root, "a", "f"), filepath.Join(root, "b", "g")); err != nil {
+		t.Skip(err)
+	}
+	r := run(t, Options{Root: root, Depth: 1, Limit: 5})
+	var sum int64
+	for _, e := range r.Top {
+		sum += e.Bytes
+	}
+	if sum >= 4*mib {
+		t.Errorf("shared file counted twice: %+v", r.Top)
 	}
 }

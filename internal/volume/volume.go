@@ -36,7 +36,8 @@ func Get(ctx context.Context, r execx.Runner, goos, path string) (Stats, error) 
 	if goos != "darwin" {
 		return s, nil
 	}
-	out, err := r.Run(ctx, "diskutil", "info", "-plist", path)
+	mp := mountPoint(path)
+	out, err := r.Run(ctx, "diskutil", "info", "-plist", mp)
 	if err != nil {
 		return s, nil
 	}
@@ -44,7 +45,7 @@ func Get(ctx context.Context, r execx.Runner, goos, path string) (Stats, error) 
 	if err != nil {
 		return s, nil
 	}
-	snaps, err := r.Run(ctx, "tmutil", "listlocalsnapshots", path)
+	snaps, err := r.Run(ctx, "tmutil", "listlocalsnapshots", mp)
 	if err != nil {
 		return s, nil
 	}

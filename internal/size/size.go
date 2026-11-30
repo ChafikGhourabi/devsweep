@@ -47,6 +47,9 @@ type Options struct {
 	Seen *InodeSet
 	// Workers bounds concurrent directory reads; 0 means NumCPU*2.
 	Workers int
+	// Breakdown, when > 0, fills Result.Dirs for directories up to this
+	// depth below root (root is depth 0), in the same single walk.
+	Breakdown int
 }
 
 // Result is the outcome of a measurement.
@@ -55,6 +58,17 @@ type Result struct {
 	Files      int64
 	NewestMod  time.Time
 	Unreadable []string
+	// Dirs holds, when Options.Breakdown > 0, the total allocated bytes of
+	// every directory at relative depth 1..Breakdown (whole subtree, same
+	// rules as Bytes) plus regular files and symlinks directly under root.
+	Dirs map[string]int64
+}
+
+// item is a queued directory with the breakdown entries it contributes to.
+type item struct {
+	path  string
+	own   int64    // the directory's own blocks, attributed to its chain
+	chain []string // breakdown paths (depth 1..min(depth,Breakdown)) to credit
 }
 
 type walker struct {
@@ -64,9 +78,10 @@ type walker struct {
 
 	mu      sync.Mutex
 	cond    *sync.Cond
-	stack   []string // pending directories (LIFO keeps the frontier small)
-	pending int      // queued + in-progress directories
+	stack   []item // pending directories (LIFO keeps the frontier small)
+	pending int    // queued + in-progress directories
 	res     Result
+	bd      int
 }
 
 // Measure returns the allocated size of root (st_blocks*512), counting each
@@ -88,6 +103,7 @@ func Measure(root string, opt Options) (Result, error) {
 	w := &walker{
 		skip: make(map[string]struct{}, len(opt.Exclude)+len(opt.Skip)),
 		seen: opt.Seen,
+		bd:   opt.Breakdown,
 	}
 	w.cond = sync.NewCond(&w.mu)
 	if w.seen == nil {
@@ -100,6 +116,9 @@ func Measure(root string, opt Options) (Result, error) {
 		w.skip[filepath.Clean(p)] = struct{}{}
 	}
 	_, w.rootDev, _, _, _ = statInfo(fi)
+	if w.bd > 0 {
+		w.res.Dirs = map[string]int64{}
+	}
 
 	if !fi.IsDir() {
 		var t total
@@ -112,7 +131,7 @@ func Measure(root string, opt Options) (Result, error) {
 		return w.res, nil
 	}
 	w.merge(&t)
-	w.stack = append(w.stack, abs)
+	w.stack = append(w.stack, item{path: abs})
 	w.pending = 1
 
 	var wg sync.WaitGroup
@@ -133,7 +152,9 @@ type total struct {
 	files      int64
 	newest     time.Time
 	unreadable []string
-	subdirs    []string
+	subdirs    []item
+	local      int64 // bytes of non-directory entries directly in the dir
+	rootFiles  map[string]int64
 }
 
 func (w *walker) merge(t *total) {
@@ -162,10 +183,10 @@ func (w *walker) admit(t *total, dir string, fi fs.FileInfo) bool {
 }
 
 // account adds one non-directory entry to t, honoring the seen set.
-func (w *walker) account(t *total, fi fs.FileInfo) {
+func (w *walker) account(t *total, fi fs.FileInfo) int64 {
 	bytes, dev, ino, nlink, ok := statInfo(fi)
 	if ok && nlink > 1 && !w.seen.add(dev, ino) {
-		return
+		return 0
 	}
 	t.bytes += bytes
 	if fi.Mode().IsRegular() {
@@ -174,6 +195,7 @@ func (w *walker) account(t *total, fi fs.FileInfo) {
 			t.newest = m
 		}
 	}
+	return bytes
 }
 
 func (w *walker) worker() {
@@ -186,12 +208,12 @@ func (w *walker) worker() {
 			w.mu.Unlock()
 			return
 		}
-		dir := w.stack[len(w.stack)-1]
+		it := w.stack[len(w.stack)-1]
 		w.stack = w.stack[:len(w.stack)-1]
 		w.mu.Unlock()
 
 		var t total
-		w.scan(&t, dir)
+		w.scan(&t, it)
 
 		w.mu.Lock()
 		w.res.Bytes += t.bytes
@@ -200,6 +222,15 @@ func (w *walker) worker() {
 			w.res.NewestMod = t.newest
 		}
 		w.res.Unreadable = append(w.res.Unreadable, t.unreadable...)
+		if w.bd > 0 {
+			c := it.own + t.local
+			for _, p := range it.chain {
+				w.res.Dirs[p] += c
+			}
+			for p, b := range t.rootFiles {
+				w.res.Dirs[p] += b
+			}
+		}
 		w.stack = append(w.stack, t.subdirs...)
 		w.pending += len(t.subdirs) - 1
 		w.cond.Broadcast()
@@ -209,7 +240,8 @@ func (w *walker) worker() {
 
 // scan reads dir in batches, accounting entries inline into t and recording
 // admissible subdirectories in t.subdirs.
-func (w *walker) scan(t *total, dir string) {
+func (w *walker) scan(t *total, it item) {
+	dir := it.path
 	f, err := os.Open(dir)
 	if err != nil {
 		t.unreadable = append(t.unreadable, dir)
@@ -229,11 +261,23 @@ func (w *walker) scan(t *total, dir string) {
 				continue
 			}
 			if efi.IsDir() {
+				before := t.bytes
 				if w.admit(t, p, efi) {
-					t.subdirs = append(t.subdirs, p)
+					child := item{path: p, own: t.bytes - before, chain: it.chain}
+					if w.bd > 0 && len(it.chain) < w.bd {
+						child.chain = append(append([]string(nil), it.chain...), p)
+					}
+					t.subdirs = append(t.subdirs, child)
 				}
 			} else {
-				w.account(t, efi)
+				b := w.account(t, efi)
+				t.local += b
+				if w.bd > 0 && len(it.chain) == 0 {
+					if t.rootFiles == nil {
+						t.rootFiles = map[string]int64{}
+					}
+					t.rootFiles[p] += b
+				}
 			}
 		}
 		if err != nil {
