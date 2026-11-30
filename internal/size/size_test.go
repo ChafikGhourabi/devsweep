@@ -181,3 +181,92 @@ func TestMeasureMissing(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestMeasureWorkersOne(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 5; i++ {
+		for j := 0; j < 5; j++ {
+			writeFile(t, filepath.Join(root, "d"+string(rune('a'+i)), "e"+string(rune('a'+j)), "f.bin"), 4096)
+		}
+	}
+	want, err := Measure(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Measure(root, Options{Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Bytes != want.Bytes || got.Files != want.Files || got.Files != 25 {
+		t.Fatalf("got %+v want %+v", got, want)
+	}
+}
+
+func TestMeasureWideDeepExact(t *testing.T) {
+	root := t.TempDir()
+	var files int64
+	var walk func(dir string, level int)
+	walk = func(dir string, level int) {
+		writeFile(t, filepath.Join(dir, "f.bin"), 100+level)
+		files++
+		if level == 3 {
+			return
+		}
+		for i := 0; i < 30; i++ {
+			if level == 2 && i >= 3 {
+				break
+			}
+			walk(filepath.Join(dir, "d"+string(rune('a'+i%26))+string(rune('a'+i/26))), level+1)
+		}
+	}
+	walk(root, 1)
+
+	var want int64
+	err := filepath.WalkDir(root, func(p string, _ os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		b, _, _, _, _ := statInfo(fi)
+		want += b
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []int{0, 1, 3} {
+		res, err := Measure(root, Options{Workers: w})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Bytes != want || res.Files != files {
+			t.Fatalf("workers=%d bytes=%d want %d files=%d want %d", w, res.Bytes, want, res.Files, files)
+		}
+	}
+}
+
+func TestMeasureNoExecDirUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root")
+	}
+	root := t.TempDir()
+	d := filepath.Join(root, "noexec")
+	writeFile(t, filepath.Join(d, "x.bin"), 1024)
+	if err := os.Chmod(d, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(d, 0o755) })
+	res, err := Measure(root, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range res.Unreadable {
+		if p == d {
+			return
+		}
+	}
+	t.Fatalf("Unreadable %v missing %s", res.Unreadable, d)
+}

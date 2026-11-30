@@ -2,6 +2,8 @@
 package size
 
 import (
+	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -59,11 +61,12 @@ type walker struct {
 	rootDev uint64
 	skip    map[string]struct{}
 	seen    *InodeSet
-	sem     chan struct{}
-	wg      sync.WaitGroup
 
-	mu  sync.Mutex
-	res Result
+	mu      sync.Mutex
+	cond    *sync.Cond
+	stack   []string // pending directories (LIFO keeps the frontier small)
+	pending int      // queued + in-progress directories
+	res     Result
 }
 
 // Measure returns the allocated size of root (st_blocks*512), counting each
@@ -85,8 +88,8 @@ func Measure(root string, opt Options) (Result, error) {
 	w := &walker{
 		skip: make(map[string]struct{}, len(opt.Exclude)+len(opt.Skip)),
 		seen: opt.Seen,
-		sem:  make(chan struct{}, workers),
 	}
+	w.cond = sync.NewCond(&w.mu)
 	if w.seen == nil {
 		w.seen = NewInodeSet()
 	}
@@ -99,75 +102,148 @@ func Measure(root string, opt Options) (Result, error) {
 	_, w.rootDev, _, _, _ = statInfo(fi)
 
 	if !fi.IsDir() {
-		w.account(fi)
+		var t total
+		w.account(&t, fi)
+		w.merge(&t)
 		return w.res, nil
 	}
-	w.wg.Add(1)
-	w.walkDir(abs, fi)
-	w.wg.Wait()
+	var t total
+	if !w.admit(&t, abs, fi) {
+		return w.res, nil
+	}
+	w.merge(&t)
+	w.stack = append(w.stack, abs)
+	w.pending = 1
+
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			w.worker()
+		}()
+	}
+	wg.Wait()
 	return w.res, nil
 }
 
-// account adds one non-directory entry to the result, honoring the seen set.
-func (w *walker) account(fi fs.FileInfo) {
+// total is a per-directory accumulator merged into the result once.
+type total struct {
+	bytes      int64
+	files      int64
+	newest     time.Time
+	unreadable []string
+	subdirs    []string
+}
+
+func (w *walker) merge(t *total) {
+	w.mu.Lock()
+	w.res.Bytes += t.bytes
+	w.res.Files += t.files
+	if t.newest.After(w.res.NewestMod) {
+		w.res.NewestMod = t.newest
+	}
+	w.res.Unreadable = append(w.res.Unreadable, t.unreadable...)
+	w.mu.Unlock()
+}
+
+// admit decides whether directory dir should be entered, adding its own
+// blocks to t when it is.
+func (w *walker) admit(t *total, dir string, fi fs.FileInfo) bool {
+	if _, skipped := w.skip[dir]; skipped {
+		return false
+	}
+	bytes, dev, _, _, ok := statInfo(fi)
+	if ok && dev != w.rootDev {
+		return false
+	}
+	t.bytes += bytes
+	return true
+}
+
+// account adds one non-directory entry to t, honoring the seen set.
+func (w *walker) account(t *total, fi fs.FileInfo) {
 	bytes, dev, ino, nlink, ok := statInfo(fi)
 	if ok && nlink > 1 && !w.seen.add(dev, ino) {
 		return
 	}
-	w.mu.Lock()
-	w.res.Bytes += bytes
+	t.bytes += bytes
 	if fi.Mode().IsRegular() {
-		w.res.Files++
-		if m := fi.ModTime(); m.After(w.res.NewestMod) {
-			w.res.NewestMod = m
+		t.files++
+		if m := fi.ModTime(); m.After(t.newest) {
+			t.newest = m
 		}
 	}
-	w.mu.Unlock()
 }
 
-// walkDir counts dir's own blocks and its entries, then recurses into
-// subdirectories concurrently. The caller must have called wg.Add(1).
-func (w *walker) walkDir(dir string, fi fs.FileInfo) {
-	defer w.wg.Done()
-	if _, skipped := w.skip[dir]; skipped {
-		return
-	}
-	bytes, dev, _, _, ok := statInfo(fi)
-	if ok && dev != w.rootDev {
-		return
-	}
-
-	w.sem <- struct{}{}
-	entries, err := os.ReadDir(dir)
-	var subdirs []string
-	var subInfos []fs.FileInfo
-	var files []fs.FileInfo
-	for _, e := range entries {
-		p := filepath.Join(dir, e.Name())
-		efi, lerr := os.Lstat(p)
-		if lerr != nil {
-			continue
+func (w *walker) worker() {
+	for {
+		w.mu.Lock()
+		for len(w.stack) == 0 && w.pending > 0 {
+			w.cond.Wait()
 		}
-		if efi.IsDir() {
-			subdirs = append(subdirs, p)
-			subInfos = append(subInfos, efi)
-		} else {
-			files = append(files, efi)
+		if w.pending == 0 {
+			w.mu.Unlock()
+			return
 		}
-	}
-	<-w.sem
+		dir := w.stack[len(w.stack)-1]
+		w.stack = w.stack[:len(w.stack)-1]
+		w.mu.Unlock()
 
-	w.mu.Lock()
-	w.res.Bytes += bytes
+		var t total
+		w.scan(&t, dir)
+
+		w.mu.Lock()
+		w.res.Bytes += t.bytes
+		w.res.Files += t.files
+		if t.newest.After(w.res.NewestMod) {
+			w.res.NewestMod = t.newest
+		}
+		w.res.Unreadable = append(w.res.Unreadable, t.unreadable...)
+		w.stack = append(w.stack, t.subdirs...)
+		w.pending += len(t.subdirs) - 1
+		w.cond.Broadcast()
+		w.mu.Unlock()
+	}
+}
+
+// scan reads dir in batches, accounting entries inline into t and recording
+// admissible subdirectories in t.subdirs.
+func (w *walker) scan(t *total, dir string) {
+	f, err := os.Open(dir)
 	if err != nil {
-		w.res.Unreadable = append(w.res.Unreadable, dir)
+		t.unreadable = append(t.unreadable, dir)
+		return
 	}
-	w.mu.Unlock()
-	for _, f := range files {
-		w.account(f)
+	defer f.Close()
+	bad := false
+	for {
+		entries, err := f.ReadDir(256)
+		for _, e := range entries {
+			p := filepath.Join(dir, e.Name())
+			efi, lerr := os.Lstat(p)
+			if lerr != nil {
+				if !errors.Is(lerr, os.ErrNotExist) {
+					bad = true
+				}
+				continue
+			}
+			if efi.IsDir() {
+				if w.admit(t, p, efi) {
+					t.subdirs = append(t.subdirs, p)
+				}
+			} else {
+				w.account(t, efi)
+			}
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				bad = true
+			}
+			break
+		}
 	}
-	for i, p := range subdirs {
-		w.wg.Add(1)
-		go w.walkDir(p, subInfos[i])
+	if bad {
+		t.unreadable = append(t.unreadable, dir)
 	}
 }
