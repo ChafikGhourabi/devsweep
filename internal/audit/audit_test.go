@@ -296,7 +296,7 @@ func TestAuditUnreadableKept(t *testing.T) {
 	if err := os.Chmod(d, 0); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(d, 0o755) })
+	t.Cleanup(func() { _ = os.Chmod(d, 0o755) })
 	rep := Run(context.Background(), []rules.Rule{rule("locked", "c", rules.Safe, "~/locked")}, env(home))
 	it, ok := byID(rep, "locked")
 	if !ok || len(it.Unreadable) == 0 {
@@ -314,7 +314,7 @@ func TestAuditEachChildReadDirError(t *testing.T) {
 	if err := os.Chmod(d, 0); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(d, 0o755) })
+	t.Cleanup(func() { _ = os.Chmod(d, 0o755) })
 	r := rule("locked", "c", rules.Safe, "~/locked")
 	r.EachChild = true
 	rep := Run(context.Background(), []rules.Rule{r}, env(home))
