@@ -50,8 +50,9 @@ type Item struct {
 
 // Skip is a rule that produced no item, with the reason.
 type Skip struct {
-	RuleID string `json:"rule_id"`
-	Reason string `json:"reason"`
+	RuleID   string `json:"rule_id"`
+	Category string `json:"category"`
+	Reason   string `json:"reason"`
 }
 
 // Report is the audit result.
@@ -90,7 +91,7 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 		}
 		resolved := rules.Resolve(ctx, r, env.Runner, env.GOOS, env.Home, env.Getenv)
 		if len(resolved) == 0 {
-			rep.Skipped = append(rep.Skipped, Skip{RuleID: r.ID, Reason: "not found"})
+			rep.Skipped = append(rep.Skipped, Skip{RuleID: r.ID, Category: r.Category, Reason: "not found"})
 			continue
 		}
 		var ps []string
@@ -100,7 +101,7 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 			}
 		}
 		if len(ps) == 0 {
-			rep.Skipped = append(rep.Skipped, Skip{RuleID: r.ID, Reason: "ignored"})
+			rep.Skipped = append(rep.Skipped, Skip{RuleID: r.ID, Category: r.Category, Reason: "ignored"})
 			continue
 		}
 		if !r.EachChild {
@@ -114,7 +115,7 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 			entries, err := os.ReadDir(p)
 			if err != nil {
 				if !errors.Is(err, fs.ErrNotExist) {
-					rep.Skipped = append(rep.Skipped, Skip{RuleID: r.ID, Reason: "not readable: " + p})
+					rep.Skipped = append(rep.Skipped, Skip{RuleID: r.ID, Category: r.Category, Reason: "not readable: " + p})
 				}
 				continue
 			}

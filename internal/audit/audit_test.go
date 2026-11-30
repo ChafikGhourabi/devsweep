@@ -146,7 +146,7 @@ func TestAuditSkipsMissingAndOtherOS(t *testing.T) {
 	r := rule("only-other", "x", rules.Safe, "~/nope")
 	r.Platforms = []string{other}
 	rep := Run(context.Background(), []rules.Rule{rule("gone", "x", rules.Safe, "~/nope"), r}, env(home))
-	if len(rep.Skipped) != 1 || rep.Skipped[0] != (Skip{RuleID: "gone", Reason: "not found"}) {
+	if len(rep.Skipped) != 1 || rep.Skipped[0] != (Skip{RuleID: "gone", Category: "x", Reason: "not found"}) {
 		t.Fatalf("%+v", rep.Skipped)
 	}
 }
@@ -163,7 +163,7 @@ func TestAuditIgnore(t *testing.T) {
 	if len(rep.Items) != 1 || rep.Items[0].ID != "k" {
 		t.Fatalf("%+v", rep.Items)
 	}
-	if len(rep.Skipped) != 1 || rep.Skipped[0] != (Skip{RuleID: "d", Reason: "ignored"}) {
+	if len(rep.Skipped) != 1 || rep.Skipped[0] != (Skip{RuleID: "d", Category: "x", Reason: "ignored"}) {
 		t.Fatalf("%+v", rep.Skipped)
 	}
 }
