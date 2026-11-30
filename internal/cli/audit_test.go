@@ -170,6 +170,9 @@ func TestInspectCategory(t *testing.T) {
 }
 
 func skipFixture(t *testing.T) Deps {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
 	deps, home := fixture(t)
 	locked := filepath.Join(home, "locked")
 	if err := os.MkdirAll(filepath.Join(locked, "sub"), 0o755); err != nil {
@@ -272,5 +275,52 @@ func TestDoctorInvalidUserRule(t *testing.T) {
 	_, errOut, err := run(t, deps, "audit")
 	if err != nil || !strings.Contains(errOut, "warning: skipped invalid rule file") {
 		t.Errorf("%v %q", err, errOut)
+	}
+}
+
+func TestInspectEmptyRule(t *testing.T) {
+	deps, home := fixture(t)
+	if err := os.RemoveAll(filepath.Join(home, ".gradle", "caches", "b.bin")); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := run(t, deps, "inspect", "gradle-caches")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"gradle-caches", "risk:", "paths:", ".gradle/caches", "gradle-caches: empty"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	aud, _, err := run(t, deps, "audit")
+	if err != nil || !strings.Contains(aud, "empty: gradle-caches") {
+		t.Errorf("%v\n%s", err, aud)
+	}
+	if strings.Contains(aud, "rules not applicable here") && strings.Contains(aud, "empty: gradle-caches") {
+		// empty must not be counted as not applicable
+		if regexp.MustCompile(`\b1 rules not applicable`).MatchString(aud) {
+			t.Errorf("empty counted as not found:\n%s", aud)
+		}
+	}
+}
+
+func TestJSONContractSnakeCase(t *testing.T) {
+	deps, _ := fixture(t)
+	deps.Rules = []rules.Rule{{ID: "e", Name: "E", Category: "c", Risk: rules.Safe, Paths: []rules.PathSpec{{Path: "~/.cache/uv"}}}}
+	out, _, err := run(t, deps, "audit", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.Items) != 1 {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, k := range []string{"paths", "clean", "unreadable"} {
+		v, ok := rep.Items[0][k].([]any)
+		if !ok || (k != "paths" && len(v) != 0) {
+			t.Errorf("%s should be an array, got %#v", k, rep.Items[0][k])
+		}
 	}
 }

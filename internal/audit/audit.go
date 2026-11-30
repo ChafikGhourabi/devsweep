@@ -4,6 +4,7 @@ package audit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -85,13 +86,25 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 
 	var targets []target
 	normalPaths := map[string]bool{}
+	var resolvedRules []rules.Rule
+	skipped := map[string]map[string]bool{} // rule id -> reasons already recorded
+	addSkip := func(r rules.Rule, reason string) {
+		if skipped[r.ID] == nil {
+			skipped[r.ID] = map[string]bool{}
+		}
+		if skipped[r.ID][reason] {
+			return
+		}
+		skipped[r.ID][reason] = true
+		rep.Skipped = append(rep.Skipped, Skip{RuleID: r.ID, Category: r.Category, Reason: reason})
+	}
 	for _, r := range rs {
 		if !r.AppliesTo(env.GOOS) {
 			continue
 		}
 		resolved := rules.Resolve(ctx, r, env.Runner, env.GOOS, env.Home, env.Getenv)
 		if len(resolved) == 0 {
-			rep.Skipped = append(rep.Skipped, Skip{RuleID: r.ID, Category: r.Category, Reason: "not found"})
+			addSkip(r, "not found")
 			continue
 		}
 		var ps []string
@@ -101,9 +114,10 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 			}
 		}
 		if len(ps) == 0 {
-			rep.Skipped = append(rep.Skipped, Skip{RuleID: r.ID, Category: r.Category, Reason: "ignored"})
+			addSkip(r, "ignored")
 			continue
 		}
+		resolvedRules = append(resolvedRules, r)
 		if !r.EachChild {
 			for _, p := range ps {
 				normalPaths[p] = true
@@ -115,7 +129,7 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 			entries, err := os.ReadDir(p)
 			if err != nil {
 				if !errors.Is(err, fs.ErrNotExist) {
-					rep.Skipped = append(rep.Skipped, Skip{RuleID: r.ID, Category: r.Category, Reason: "not readable: " + p})
+					addSkip(r, "not readable: "+p)
 				}
 				continue
 			}
@@ -149,21 +163,29 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 		filepath.Join(env.Home, "Library", "Mobile Documents"),
 	}
 	seen := size.NewInodeSet()
-	measured := map[string]bool{}
+	measuredBy := map[string]string{}
 	var items []Item
 	ruleItems := map[string][]int{}
 	ruleSpec := map[string]rules.Rule{}
 	for i, t := range targets {
 		it := Item{
 			ID: t.id, RuleID: t.rule.ID, Name: t.name, Category: t.rule.Category,
-			Risk: t.rule.Risk, Paths: t.paths, Clean: t.rule.Clean.Command, Notes: t.rule.Notes,
+			Risk: t.rule.Risk, Paths: t.paths, Clean: orEmpty(t.rule.Clean.Command), Notes: t.rule.Notes,
+			Unreadable: []string{},
 		}
+		owner := ""
 		for _, p := range t.paths {
-			if measured[p] {
-				continue // same path already owned by an earlier target: first wins
+			if o, dup := measuredBy[p]; dup {
+				owner = o // same path already owned by an earlier target: first wins
+				continue
 			}
-			measured[p] = true
+			measuredBy[p] = t.rule.ID
 			var excl []string
+			for _, ip := range env.Ignore {
+				if ip = filepath.Clean(ip); strictDescendant(ip, p) {
+					excl = append(excl, ip)
+				}
+			}
 			for j, o := range targets {
 				if j == i {
 					continue
@@ -187,14 +209,24 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 		}
 		if t.child && t.rule.MinAgeDays > 0 &&
 			it.NewestMod.After(now.AddDate(0, 0, -t.rule.MinAgeDays)) {
+			addSkip(t.rule, fmt.Sprintf("newer than %d days", t.rule.MinAgeDays))
 			continue
 		}
 		if it.Bytes == 0 && len(it.Unreadable) == 0 {
+			if owner != "" && owner != t.rule.ID {
+				addSkip(t.rule, "owned by "+owner)
+			}
 			continue
 		}
 		ruleItems[t.rule.ID] = append(ruleItems[t.rule.ID], len(items))
 		ruleSpec[t.rule.ID] = t.rule
 		items = append(items, it)
+	}
+
+	for _, r := range resolvedRules {
+		if len(ruleItems[r.ID]) == 0 && len(skipped[r.ID]) == 0 {
+			addSkip(r, "empty")
+		}
 	}
 
 	if env.Busy != nil {
@@ -240,4 +272,11 @@ func ignored(p string, ign []string) bool {
 		}
 	}
 	return false
+}
+
+func orEmpty(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }

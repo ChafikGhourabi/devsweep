@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -28,6 +29,16 @@ func (r OSRunner) Run(ctx context.Context, name string, args ...string) ([]byte,
 	ctx, cancel := context.WithTimeout(ctx, t)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	// Run from a neutral directory with a locked-down environment so results
+	// never depend on the caller's project and tools never download anything.
+	cmd.Dir = os.TempDir()
+	cmd.Env = append(os.Environ(),
+		"GOTOOLCHAIN=local",
+		"COREPACK_ENABLE_NETWORK=0",
+		"HOMEBREW_NO_AUTO_UPDATE=1",
+		"HOMEBREW_NO_ANALYTICS=1",
+		"npm_config_update_notifier=false",
+	)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.WaitDelay = 200 * time.Millisecond

@@ -15,13 +15,13 @@ import (
 
 // Stats describes the volume holding a path.
 type Stats struct {
-	Path           string
-	Total, Free    uint64
-	Used           uint64
-	ContainerFree  uint64
-	Purgeable      uint64
-	LocalSnapshots int
-	HasMacInfo     bool
+	Path           string `json:"path"`
+	Total          uint64 `json:"total"`
+	Free           uint64 `json:"free"`
+	Used           uint64 `json:"used"`
+	ContainerFree  uint64 `json:"container_free"`
+	LocalSnapshots int    `json:"local_snapshots"`
+	HasMacInfo     bool   `json:"has_mac_info"`
 }
 
 // Get returns statfs numbers for path and, on darwin, APFS container free

@@ -2,6 +2,9 @@ package execx
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -34,5 +37,25 @@ func TestFakeRunner(t *testing.T) {
 	}
 	if len(f.Calls) != 2 {
 		t.Fatalf("calls %v", f.Calls)
+	}
+}
+
+func TestOSRunnerIsolatesCwdAndEnv(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := OSRunner{}.Run(context.Background(), "pwd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := filepath.EvalSymlinks(strings.TrimSpace(string(out)))
+	want, _ := filepath.EvalSymlinks(wd)
+	if got == want {
+		t.Fatalf("command ran in the caller's cwd %s", got)
+	}
+	out, err = OSRunner{}.Run(context.Background(), "sh", "-c", "echo $GOTOOLCHAIN")
+	if err != nil || strings.TrimSpace(string(out)) != "local" {
+		t.Fatalf("GOTOOLCHAIN=%q %v", out, err)
 	}
 }
