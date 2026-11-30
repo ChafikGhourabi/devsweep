@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -188,5 +189,136 @@ func TestAuditBusyCopied(t *testing.T) {
 	}
 	if rep.Totals[rules.Review] != 0 || rep.Totals[rules.Backup] != 0 {
 		t.Fatalf("totals %v", rep.Totals)
+	}
+}
+
+func TestAuditNestedThreeLevels(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "x", "a"), mib)
+	write(t, filepath.Join(home, "x", "y", "b"), 2*mib)
+	write(t, filepath.Join(home, "x", "y", "z", "c"), 3*mib)
+	rep := Run(context.Background(), []rules.Rule{
+		rule("x", "c", rules.Safe, "~/x"), rule("y", "c", rules.Safe, "~/x/y"), rule("z", "c", rules.Safe, "~/x/y/z"),
+	}, env(home))
+	for id, want := range map[string]int64{"x": mib, "y": 2 * mib, "z": 3 * mib} {
+		it, _ := byID(rep, id)
+		if !near(it.Bytes, want) {
+			t.Fatalf("%s=%d want %d", id, it.Bytes, want)
+		}
+	}
+	if !near(rep.Totals[rules.Safe], 6*mib) {
+		t.Fatalf("total %d", rep.Totals[rules.Safe])
+	}
+}
+
+func TestAuditSiblingPrefix(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "a", "b", "f"), mib)
+	write(t, filepath.Join(home, "a", "bc", "f"), 2*mib)
+	rep := Run(context.Background(), []rules.Rule{
+		rule("b", "c", rules.Safe, "~/a/b"), rule("bc", "c", rules.Safe, "~/a/bc"),
+	}, env(home))
+	b, _ := byID(rep, "b")
+	bc, _ := byID(rep, "bc")
+	if !near(b.Bytes, mib) || !near(bc.Bytes, 2*mib) {
+		t.Fatalf("b=%d bc=%d", b.Bytes, bc.Bytes)
+	}
+}
+
+func TestAuditSamePathTwoRules(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "d", "f"), mib)
+	rep := Run(context.Background(), []rules.Rule{
+		rule("first", "c", rules.Safe, "~/d"), rule("second", "c", rules.Safe, "~/d"),
+	}, env(home))
+	if !near(rep.Totals[rules.Safe], mib) {
+		t.Fatalf("total %d", rep.Totals[rules.Safe])
+	}
+	// Current behaviour: first rule wins, the second measures 0 and is dropped.
+	if _, ok := byID(rep, "first"); !ok || len(rep.Items) != 1 {
+		t.Fatalf("%+v", rep.Items)
+	}
+}
+
+func TestAuditEachChildAncestorOfTarget(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, ".cache", "tool", "own"), mib)
+	write(t, filepath.Join(home, ".cache", "tool", "inner", "f"), 2*mib)
+	ec := rule("cache", "c", rules.Safe, "~/.cache")
+	ec.EachChild = true
+	rep := Run(context.Background(), []rules.Rule{ec, rule("inner", "c", rules.Safe, "~/.cache/tool/inner")}, env(home))
+	tool, ok := byID(rep, "cache/tool")
+	if !ok || !near(tool.Bytes, mib) {
+		t.Fatalf("%+v", rep.Items)
+	}
+	if in, _ := byID(rep, "inner"); !near(in.Bytes, 2*mib) {
+		t.Fatalf("inner %d", in.Bytes)
+	}
+}
+
+func TestAuditMultiPathRule(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "p1", "shared"), mib)
+	write(t, filepath.Join(home, "p1", "own"), mib)
+	write(t, filepath.Join(home, "p2", "own"), mib)
+	if err := os.Link(filepath.Join(home, "p1", "shared"), filepath.Join(home, "p2", "shared")); err != nil {
+		t.Fatal(err)
+	}
+	newest := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(filepath.Join(home, "p2", "own"), newest, newest); err != nil {
+		t.Fatal(err)
+	}
+	old := newest.AddDate(0, 0, -10)
+	for _, p := range []string{"p1/shared", "p1/own", "p1", "p2"} {
+		if err := os.Chtimes(filepath.Join(home, p), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep := Run(context.Background(), []rules.Rule{rule("m", "c", rules.Safe, "~/p1", "~/p2")}, env(home))
+	if len(rep.Items) != 1 || len(rep.Items[0].Paths) != 2 {
+		t.Fatalf("%+v", rep.Items)
+	}
+	if !near(rep.Items[0].Bytes, 3*mib) {
+		t.Fatalf("bytes %d", rep.Items[0].Bytes)
+	}
+	if !rep.Items[0].NewestMod.Equal(newest) {
+		t.Fatalf("newest %v want %v", rep.Items[0].NewestMod, newest)
+	}
+}
+
+func TestAuditUnreadableKept(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores permissions")
+	}
+	home := t.TempDir()
+	d := filepath.Join(home, "locked")
+	write(t, filepath.Join(d, "f"), mib)
+	if err := os.Chmod(d, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(d, 0o755) })
+	rep := Run(context.Background(), []rules.Rule{rule("locked", "c", rules.Safe, "~/locked")}, env(home))
+	it, ok := byID(rep, "locked")
+	if !ok || len(it.Unreadable) == 0 {
+		t.Fatalf("%+v", rep)
+	}
+}
+
+func TestAuditEachChildReadDirError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores permissions")
+	}
+	home := t.TempDir()
+	d := filepath.Join(home, "locked")
+	write(t, filepath.Join(d, "sub", "f"), mib)
+	if err := os.Chmod(d, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(d, 0o755) })
+	r := rule("locked", "c", rules.Safe, "~/locked")
+	r.EachChild = true
+	rep := Run(context.Background(), []rules.Rule{r}, env(home))
+	if len(rep.Skipped) != 1 || !strings.HasPrefix(rep.Skipped[0].Reason, "not readable") {
+		t.Fatalf("%+v", rep.Skipped)
 	}
 }
