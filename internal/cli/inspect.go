@@ -9,6 +9,7 @@ import (
 
 	"github.com/ChafikGhourabi/devsweep/internal/audit"
 	"github.com/ChafikGhourabi/devsweep/internal/format"
+	"github.com/ChafikGhourabi/devsweep/internal/rules"
 )
 
 func newInspectCmd(out io.Writer, deps Deps) *cobra.Command {
@@ -31,6 +32,9 @@ func newInspectCmd(out io.Writer, deps Deps) *cobra.Command {
 				}
 			}
 			if len(matched) == 0 {
+				if printSkipped(out, st.Rules, rep.Skipped, x) {
+					return nil
+				}
 				return fmt.Errorf("no rule, item or category %q; see devsweep rules list", x)
 			}
 			sources := map[string]string{}
@@ -88,4 +92,29 @@ func tildeSource(s, home string) string {
 		return s
 	}
 	return tilde(s, home)
+}
+
+// printSkipped explains a rule that produced no item; false if x is not such a rule.
+func printSkipped(out io.Writer, rs []rules.Rule, skips []audit.Skip, x string) bool {
+	var reasons []string
+	for _, sk := range skips {
+		if sk.RuleID == x {
+			reasons = append(reasons, sk.Reason)
+		}
+	}
+	if len(reasons) == 0 {
+		return false
+	}
+	for _, r := range rs {
+		if r.ID == x {
+			fmt.Fprintf(out, "%s (%s)\n  risk:     %s\n", r.Name, r.ID, r.Risk)
+			if r.Notes != "" {
+				fmt.Fprintf(out, "  why:      %s\n", strings.TrimSpace(r.Notes))
+			}
+		}
+	}
+	for _, reason := range reasons {
+		fmt.Fprintf(out, "%s: %s\n", x, reason)
+	}
+	return true
 }

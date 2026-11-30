@@ -47,13 +47,18 @@ func newAuditCmd(out io.Writer, deps Deps) *cobra.Command {
 
 func filterCategory(rep audit.Report, cat string) audit.Report {
 	out := audit.Report{
-		Items: []audit.Item{}, Skipped: rep.Skipped,
+		Items: []audit.Item{}, Skipped: []audit.Skip{},
 		Totals: map[rules.Risk]int64{rules.Safe: 0, rules.Review: 0, rules.Backup: 0},
 	}
 	for _, it := range rep.Items {
 		if it.Category == cat {
 			out.Items = append(out.Items, it)
 			out.Totals[it.Risk] += it.Bytes
+		}
+	}
+	for _, sk := range rep.Skipped {
+		if sk.Category == cat {
+			out.Skipped = append(out.Skipped, sk)
 		}
 	}
 	return out
@@ -101,4 +106,18 @@ func printAudit(out io.Writer, rep audit.Report, now time.Time) {
 	flush()
 	fmt.Fprintf(out, "safe %s · review %s · backup %s (backup items move to trash; they free space only when purged)\n",
 		format.Bytes(rep.Totals[rules.Safe]), format.Bytes(rep.Totals[rules.Review]), format.Bytes(rep.Totals[rules.Backup]))
+	notFound := 0
+	for _, sk := range rep.Skipped {
+		switch {
+		case strings.HasPrefix(sk.Reason, "not readable"):
+			fmt.Fprintf(out, "not readable: %s %s\n", sk.RuleID, strings.TrimPrefix(sk.Reason, "not readable: "))
+		case sk.Reason == "ignored":
+			fmt.Fprintf(out, "ignored: %s\n", sk.RuleID)
+		default:
+			notFound++
+		}
+	}
+	if notFound > 0 {
+		fmt.Fprintf(out, "%d rules not applicable here (tool or folder not found)\n", notFound)
+	}
 }

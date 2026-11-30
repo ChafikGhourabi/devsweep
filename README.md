@@ -8,7 +8,7 @@ Scan, audit, inspect, and safely clean the space eaten by simulators, emulators,
 
 ## Install
 
-From source (Go 1.22+):
+From source (Go 1.27+):
 
 ```sh
 go install github.com/ChafikGhourabi/devsweep/cmd/devsweep@latest
@@ -29,10 +29,13 @@ devsweep never modifies anything you own. It reads sizes, runs only read-only he
 ## Sample `audit` output
 
 ```text
+android
+  RISK  NAME           SIZE      AGE  HOW
+  safe  Gradle caches  ~4.2 GB   2d   delete
+
 package-caches
-  RISK  NAME          SIZE      AGE  HOW
-  safe  gradle caches  ~4.2 GB  2d   delete
-  safe  uv cache       ~1.1 GB  5d   uv cache prune
+  RISK  NAME           SIZE      AGE  HOW
+  safe  uv cache       ~1.1 GB   5d   uv cache prune
 
 safe ~5.3 GB · review ~0 B · backup ~0 B (backup items move to trash; they free space only when purged)
 ```
