@@ -174,6 +174,7 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 			Unreadable: []string{},
 		}
 		owner := ""
+		var files int64 // content check: an empty dir still has allocated blocks on ext4
 		for _, p := range t.paths {
 			if o, dup := measuredBy[p]; dup {
 				owner = o // same path already owned by an earlier target: first wins
@@ -202,6 +203,7 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 				continue
 			}
 			it.Bytes += res.Bytes
+			files += res.Files
 			if res.NewestMod.After(it.NewestMod) {
 				it.NewestMod = res.NewestMod
 			}
@@ -212,7 +214,7 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 			addSkip(t.rule, fmt.Sprintf("newer than %d days", t.rule.MinAgeDays))
 			continue
 		}
-		if it.Bytes == 0 && len(it.Unreadable) == 0 {
+		if files == 0 && len(it.Unreadable) == 0 {
 			if owner != "" && owner != t.rule.ID {
 				addSkip(t.rule, "owned by "+owner)
 			}
