@@ -1,0 +1,36 @@
+- id: xcode-derived-data
+  name: Xcode DerivedData
+  category: apple
+  platforms: [darwin]
+  risk: safe
+  paths:
+    - path: "~/Library/Developer/Xcode/DerivedData"
+  notes: Rebuilt on next build
+
+- id: xcode-archives
+  name: Xcode archives
+  category: apple
+  platforms: [darwin]
+  risk: review
+  paths:
+    - path: "~/Library/Developer/Xcode/Archives"
+  notes: Needed to re-symbolicate old releases
+
+- id: xcode-device-support
+  name: Xcode device support
+  category: apple
+  platforms: [darwin]
+  risk: review
+  each_child: true
+  paths:
+    - path: "~/Library/Developer/Xcode/iOS DeviceSupport"
+    - path: "~/Library/Developer/Xcode/watchOS DeviceSupport"
+  notes: Re-created when that device connects
+
+- id: coresimulator-caches
+  name: CoreSimulator caches
+  category: apple
+  platforms: [darwin]
+  risk: safe
+  paths:
+    - path: "~/Library/Developer/CoreSimulator/Caches"
