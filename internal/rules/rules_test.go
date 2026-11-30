@@ -79,9 +79,15 @@ func TestLoadDirWarnings(t *testing.T) {
 	dir := t.TempDir()
 	good := "id: a-b\nname: A\ncategory: c\nrisk: safe\npaths: [/tmp/x]\n"
 	bad := "- id: bad\n  name: B\n  category: c\n  risk: maybe\n  paths: [/tmp/y]\n"
-	os.WriteFile(filepath.Join(dir, "good.yaml"), []byte(good), 0o644)
-	os.WriteFile(filepath.Join(dir, "bad.yml"), []byte(bad), 0o644)
-	os.WriteFile(filepath.Join(dir, "skip.txt"), []byte("junk: ["), 0o644)
+	if err := os.WriteFile(filepath.Join(dir, "good.yaml"), []byte(good), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bad.yml"), []byte(bad), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "skip.txt"), []byte("junk: ["), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	rs, ws, err := LoadDir(dir)
 	if err != nil || len(rs) != 1 || len(ws) != 1 {
 		t.Fatalf("got %v %v %v", rs, ws, err)
@@ -105,7 +111,9 @@ func TestResolveCommandPath(t *testing.T) {
 
 func TestResolveCommandFailureFallsBack(t *testing.T) {
 	home := t.TempDir()
-	os.MkdirAll(filepath.Join(home, ".cache/uv"), 0o755)
+	if err := os.MkdirAll(filepath.Join(home, ".cache/uv"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	r := Rule{Paths: []PathSpec{{Command: []string{"uv", "cache", "dir"}, Path: "~/.cache/uv"}}}
 	want := []string{filepath.Join(home, ".cache/uv")}
 	for name, f := range map[string]*execx.FakeRunner{
@@ -121,8 +129,12 @@ func TestResolveCommandFailureFallsBack(t *testing.T) {
 
 func TestResolveSpacesAndMissing(t *testing.T) {
 	home := t.TempDir()
-	os.MkdirAll(filepath.Join(home, "Library/Application Support/X"), 0o755)
-	os.MkdirAll(filepath.Join(home, ".claude/projects/-a-observer-sessions"), 0o755)
+	if err := os.MkdirAll(filepath.Join(home, "Library/Application Support/X"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".claude/projects/-a-observer-sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	r := Rule{Paths: []PathSpec{
 		{Path: "~/Library/Application Support/X"},
 		{Path: "~/Library/Application Support/X"},
