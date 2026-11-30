@@ -3,6 +3,8 @@ package audit
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -111,6 +113,9 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 		for _, p := range ps {
 			entries, err := os.ReadDir(p)
 			if err != nil {
+				if !errors.Is(err, fs.ErrNotExist) {
+					rep.Skipped = append(rep.Skipped, Skip{RuleID: r.ID, Reason: "not readable: " + p})
+				}
 				continue
 			}
 			for _, e := range entries {
@@ -143,6 +148,7 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 		filepath.Join(env.Home, "Library", "Mobile Documents"),
 	}
 	seen := size.NewInodeSet()
+	measured := map[string]bool{}
 	var items []Item
 	ruleItems := map[string][]int{}
 	ruleSpec := map[string]rules.Rule{}
@@ -152,6 +158,10 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 			Risk: t.rule.Risk, Paths: t.paths, Clean: t.rule.Clean.Command, Notes: t.rule.Notes,
 		}
 		for _, p := range t.paths {
+			if measured[p] {
+				continue // same path already owned by an earlier target: first wins
+			}
+			measured[p] = true
 			var excl []string
 			for j, o := range targets {
 				if j == i {
@@ -178,7 +188,7 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 			it.NewestMod.After(now.AddDate(0, 0, -t.rule.MinAgeDays)) {
 			continue
 		}
-		if it.Bytes == 0 {
+		if it.Bytes == 0 && len(it.Unreadable) == 0 {
 			continue
 		}
 		ruleItems[t.rule.ID] = append(ruleItems[t.rule.ID], len(items))
