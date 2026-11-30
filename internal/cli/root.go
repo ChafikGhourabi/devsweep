@@ -17,6 +17,7 @@ func NewRootCmd(out io.Writer) *cobra.Command {
 	}
 	root.SetOut(out)
 	root.AddCommand(newVersionCmd(out))
+	root.AddCommand(newScanCmd(out))
 	return root
 }
 
