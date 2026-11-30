@@ -270,3 +270,49 @@ func TestMeasureNoExecDirUnreadable(t *testing.T) {
 	}
 	t.Fatalf("Unreadable %v missing %s", res.Unreadable, d)
 }
+
+func TestMeasureBreakdown(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a", "x", "f"), 3<<20)
+	writeFile(t, filepath.Join(root, "a", "x", "deep", "g"), 1<<20)
+	writeFile(t, filepath.Join(root, "a", "y", "f"), 1<<20)
+	writeFile(t, filepath.Join(root, "b", "f"), 2<<20)
+	writeFile(t, filepath.Join(root, "big.bin"), 1<<20)
+
+	whole := func(p string) int64 {
+		r, err := Measure(p, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Bytes
+	}
+	res, err := Measure(root, Options{Breakdown: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"a", "a/x", "a/y", "b", "big.bin"} {
+		p := filepath.Join(root, rel)
+		if got, want := res.Dirs[p], whole(p); got != want {
+			t.Errorf("Dirs[%s] = %d, want %d", rel, got, want)
+		}
+	}
+	if _, ok := res.Dirs[filepath.Join(root, "a", "x", "deep")]; ok {
+		t.Error("depth 3 dir recorded with Breakdown 2")
+	}
+	if len(res.Dirs) != 5 {
+		t.Errorf("Dirs = %v", res.Dirs)
+	}
+	var sum int64
+	for _, rel := range []string{"a", "b", "big.bin"} {
+		sum += res.Dirs[filepath.Join(root, rel)]
+	}
+	rootFi, _ := os.Lstat(root)
+	own, _, _, _, _ := statInfo(rootFi)
+	if sum != res.Bytes-own {
+		t.Errorf("depth-1 sum %d != Bytes %d - root own %d", sum, res.Bytes, own)
+	}
+	off, _ := Measure(root, Options{})
+	if off.Dirs != nil {
+		t.Error("Dirs set with Breakdown 0")
+	}
+}

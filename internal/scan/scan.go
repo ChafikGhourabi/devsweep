@@ -3,7 +3,6 @@ package scan
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"sort"
 
@@ -44,15 +43,9 @@ func DefaultSkip(home string) []string {
 	}
 }
 
-type scanner struct {
-	o      Options
-	skip   map[string]bool
-	unread map[string]struct{}
-	top    []Entry
-}
-
-// Run measures each child of o.Root, keeps the Limit largest, and recurses
-// into kept directories until Depth. Top is depth-first, largest first.
+// Run walks Root once, then keeps the Limit largest children of Root and,
+// recursively, of each kept directory until Depth. Top is depth-first,
+// largest first.
 func Run(ctx context.Context, o Options) (Report, error) {
 	if o.Depth <= 0 {
 		o.Depth = 2
@@ -64,69 +57,44 @@ func Run(ctx context.Context, o Options) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	s := &scanner{o: o, skip: map[string]bool{}, unread: map[string]struct{}{}}
-	for _, p := range o.Skip {
-		s.skip[filepath.Clean(p)] = true
-	}
-	if err := s.level(ctx, o.Root, 0); err != nil {
+	res, err := size.Measure(o.Root, size.Options{
+		Skip: o.Skip, Breakdown: o.Depth, Seen: size.NewInodeSet(),
+	})
+	if err != nil {
 		return Report{}, err
 	}
-	un := make([]string, 0, len(s.unread))
-	for p := range s.unread {
-		un = append(un, p)
+	children := map[string][]Entry{}
+	for p, b := range res.Dirs {
+		parent := filepath.Dir(p)
+		children[parent] = append(children[parent], Entry{Path: p, Bytes: b})
 	}
-	sort.Strings(un)
-	return Report{Volume: vol, Top: s.top, Unreadable: un}, nil
-}
-
-type measured struct {
-	Entry
-	dir bool
-}
-
-// level measures the children of dir. Each sibling group gets its own inode
-// set: a set shared with the parent's measurement would already hold every
-// inode below it and report children as empty.
-func (s *scanner) level(ctx context.Context, dir string, depth int) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	names, err := os.ReadDir(dir)
-	if err != nil {
-		if depth == 0 {
-			return err
-		}
-		s.unread[dir] = struct{}{}
-		return nil
-	}
-	seen := size.NewInodeSet()
-	var kids []measured
-	for _, de := range names {
-		p := filepath.Join(dir, de.Name())
-		if s.skip[p] {
-			continue
-		}
-		res, err := size.Measure(p, size.Options{Skip: s.o.Skip, Seen: seen})
-		if err != nil {
-			s.unread[p] = struct{}{}
-			continue
-		}
-		for _, u := range res.Unreadable {
-			s.unread[u] = struct{}{}
-		}
-		kids = append(kids, measured{Entry{Path: p, Bytes: res.Bytes, Depth: depth}, de.Type().IsDir()})
-	}
-	sort.SliceStable(kids, func(i, j int) bool { return kids[i].Bytes > kids[j].Bytes })
-	if len(kids) > s.o.Limit {
-		kids = kids[:s.o.Limit]
-	}
-	for _, k := range kids {
-		s.top = append(s.top, k.Entry)
-		if k.dir && depth+1 < s.o.Depth {
-			if err := s.level(ctx, k.Path, depth+1); err != nil {
-				return err
+	rep := Report{Volume: vol, Top: []Entry{}, Unreadable: []string{}}
+	var walk func(dir string, depth int)
+	walk = func(dir string, depth int) {
+		kids := children[dir]
+		sort.Slice(kids, func(i, j int) bool {
+			if kids[i].Bytes != kids[j].Bytes {
+				return kids[i].Bytes > kids[j].Bytes
 			}
+			return kids[i].Path < kids[j].Path
+		})
+		if len(kids) > o.Limit {
+			kids = kids[:o.Limit]
+		}
+		for _, k := range kids {
+			k.Depth = depth
+			rep.Top = append(rep.Top, k)
+			walk(k.Path, depth+1)
 		}
 	}
-	return nil
+	walk(filepath.Clean(o.Root), 0)
+	seen := map[string]bool{}
+	for _, u := range res.Unreadable {
+		if !seen[u] {
+			seen[u] = true
+			rep.Unreadable = append(rep.Unreadable, u)
+		}
+	}
+	sort.Strings(rep.Unreadable)
+	return rep, nil
 }
