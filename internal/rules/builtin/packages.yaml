@@ -1,0 +1,135 @@
+- id: uv-cache
+  name: uv cache
+  category: package-caches
+  risk: safe
+  paths:
+    - command: [uv, cache, dir]
+    - path: "~/.cache/uv"
+    - path: "~/Library/Caches/uv"
+      os: [darwin]
+  clean:
+    command: [uv, cache, prune]
+  busy:
+    processes: ["uv "]
+
+- id: pip-cache
+  name: pip cache
+  category: package-caches
+  risk: safe
+  paths:
+    - command: [pip3, cache, dir]
+    - path: "~/Library/Caches/pip"
+      os: [darwin]
+    - path: "~/.cache/pip"
+      os: [linux]
+  clean:
+    command: [pip3, cache, purge]
+
+- id: npm-cache
+  name: npm cache
+  category: package-caches
+  risk: safe
+  paths:
+    - path: "~/.npm/_cacache"
+  clean:
+    command: [npm, cache, clean, --force]
+
+- id: pnpm-store
+  name: pnpm store
+  category: package-caches
+  risk: safe
+  paths:
+    - command: [pnpm, store, path]
+    - path: "~/Library/pnpm/store"
+      os: [darwin]
+    - path: "~/.local/share/pnpm/store"
+      os: [linux]
+  clean:
+    command: [pnpm, store, prune]
+
+- id: yarn-cache
+  name: Yarn cache
+  category: package-caches
+  risk: safe
+  paths:
+    - command: [yarn, cache, dir]
+    - path: "~/Library/Caches/Yarn"
+      os: [darwin]
+    - path: "~/.cache/yarn"
+      os: [linux]
+  clean:
+    command: [yarn, cache, clean]
+
+- id: bun-cache
+  name: Bun cache
+  category: package-caches
+  risk: safe
+  paths:
+    - path: "~/.bun/install/cache"
+  clean:
+    command: [bun, pm, cache, rm]
+
+- id: homebrew-cache
+  name: Homebrew cache
+  category: package-caches
+  risk: safe
+  paths:
+    - command: [brew, --cache]
+    - path: "~/Library/Caches/Homebrew"
+      os: [darwin]
+    - path: "~/.cache/Homebrew"
+      os: [linux]
+  clean:
+    command: [brew, cleanup, -s]
+
+- id: cargo-registry
+  name: Cargo registry
+  category: package-caches
+  risk: safe
+  paths:
+    - path: "~/.cargo/registry/cache"
+    - path: "~/.cargo/registry/src"
+
+- id: go-build-cache
+  name: Go build cache
+  category: package-caches
+  risk: safe
+  paths:
+    - command: [go, env, GOCACHE]
+    - path: "~/Library/Caches/go-build"
+      os: [darwin]
+    - path: "~/.cache/go-build"
+      os: [linux]
+  clean:
+    command: [go, clean, -cache]
+
+- id: go-mod-cache
+  name: Go module cache
+  category: package-caches
+  risk: safe
+  paths:
+    - command: [go, env, GOMODCACHE]
+    - path: "~/go/pkg/mod"
+  clean:
+    command: [go, clean, -modcache]
+
+- id: cocoapods-cache
+  name: CocoaPods cache
+  category: package-caches
+  platforms: [darwin]
+  risk: safe
+  paths:
+    - path: "~/Library/Caches/CocoaPods"
+  clean:
+    command: [pod, cache, clean, --all]
+
+- id: conda-pkgs
+  name: Conda packages
+  category: package-caches
+  risk: safe
+  paths:
+    - path: "~/miniconda3/pkgs"
+    - path: "~/anaconda3/pkgs"
+    - path: "~/opt/miniconda3/pkgs"
+  clean:
+    command: [conda, clean, -a, -y]

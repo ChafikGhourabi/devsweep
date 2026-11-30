@@ -72,13 +72,6 @@ func TestMergeOverrides(t *testing.T) {
 	}
 }
 
-func TestLoadBuiltinEmpty(t *testing.T) {
-	rs, err := LoadBuiltin()
-	if err != nil || len(rs) != 0 {
-		t.Fatalf("got %v %v", rs, err)
-	}
-}
-
 func TestLoadDirWarnings(t *testing.T) {
 	if rs, w, err := LoadDir(filepath.Join(t.TempDir(), "nope")); rs != nil || w != nil || err != nil {
 		t.Fatal("missing dir should be nil,nil,nil")
