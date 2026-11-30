@@ -1,0 +1,232 @@
+// Package audit turns rules into sized, de-duplicated cleanup items.
+package audit
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/ChafikGhourabi/devsweep/internal/execx"
+	"github.com/ChafikGhourabi/devsweep/internal/rules"
+	"github.com/ChafikGhourabi/devsweep/internal/size"
+)
+
+// BusyChecker reports whether the tools behind a rule are running.
+type BusyChecker interface {
+	Check(context.Context, rules.BusySpec) (bool, string)
+}
+
+// Env is everything Run needs from the outside world.
+type Env struct {
+	Home, GOOS string
+	Getenv     func(string) string
+	Runner     execx.Runner
+	Busy       BusyChecker
+	Now        time.Time
+	Ignore     []string
+}
+
+// Item is one reclaimable thing.
+type Item struct {
+	ID         string     `json:"id"`
+	RuleID     string     `json:"rule_id"`
+	Name       string     `json:"name"`
+	Category   string     `json:"category"`
+	Risk       rules.Risk `json:"risk"`
+	Paths      []string   `json:"paths"`
+	Bytes      int64      `json:"bytes"`
+	NewestMod  time.Time  `json:"newest_mod"`
+	Clean      []string   `json:"clean"`
+	Busy       bool       `json:"busy"`
+	BusyReason string     `json:"busy_reason"`
+	Notes      string     `json:"notes"`
+	Unreadable []string   `json:"unreadable"`
+}
+
+// Skip is a rule that produced no item, with the reason.
+type Skip struct {
+	RuleID string `json:"rule_id"`
+	Reason string `json:"reason"`
+}
+
+// Report is the audit result.
+type Report struct {
+	Items   []Item               `json:"items"`
+	Totals  map[rules.Risk]int64 `json:"totals"`
+	Skipped []Skip               `json:"skipped"`
+}
+
+type target struct {
+	rule  rules.Rule
+	id    string
+	name  string
+	paths []string
+	child bool
+}
+
+// Run audits rs. Sizes never double count: each path is owned by the most
+// specific target containing it, and hard links are counted once.
+func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
+	rep := Report{
+		Items:   []Item{},
+		Skipped: []Skip{},
+		Totals:  map[rules.Risk]int64{rules.Safe: 0, rules.Review: 0, rules.Backup: 0},
+	}
+	now := env.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	var targets []target
+	normalPaths := map[string]bool{}
+	for _, r := range rs {
+		if !r.AppliesTo(env.GOOS) {
+			continue
+		}
+		resolved := rules.Resolve(ctx, r, env.Runner, env.GOOS, env.Home, env.Getenv)
+		if len(resolved) == 0 {
+			rep.Skipped = append(rep.Skipped, Skip{RuleID: r.ID, Reason: "not found"})
+			continue
+		}
+		var ps []string
+		for _, p := range resolved {
+			if !ignored(p, env.Ignore) {
+				ps = append(ps, p)
+			}
+		}
+		if len(ps) == 0 {
+			rep.Skipped = append(rep.Skipped, Skip{RuleID: r.ID, Reason: "ignored"})
+			continue
+		}
+		if !r.EachChild {
+			for _, p := range ps {
+				normalPaths[p] = true
+			}
+			targets = append(targets, target{rule: r, id: r.ID, name: r.Name, paths: ps})
+			continue
+		}
+		for _, p := range ps {
+			entries, err := os.ReadDir(p)
+			if err != nil {
+				continue
+			}
+			for _, e := range entries {
+				if !e.IsDir() {
+					continue
+				}
+				cp := filepath.Join(p, e.Name())
+				if ignored(cp, env.Ignore) {
+					continue
+				}
+				targets = append(targets, target{
+					rule: r, id: r.ID + "/" + e.Name(), name: r.Name + ": " + e.Name(),
+					paths: []string{cp}, child: true,
+				})
+			}
+		}
+	}
+	// Drop each_child children that another target owns outright.
+	kept := targets[:0]
+	for _, t := range targets {
+		if t.child && normalPaths[t.paths[0]] {
+			continue
+		}
+		kept = append(kept, t)
+	}
+	targets = kept
+
+	skip := []string{
+		filepath.Join(env.Home, "Library", "CloudStorage"),
+		filepath.Join(env.Home, "Library", "Mobile Documents"),
+	}
+	seen := size.NewInodeSet()
+	var items []Item
+	ruleItems := map[string][]int{}
+	ruleSpec := map[string]rules.Rule{}
+	for i, t := range targets {
+		it := Item{
+			ID: t.id, RuleID: t.rule.ID, Name: t.name, Category: t.rule.Category,
+			Risk: t.rule.Risk, Paths: t.paths, Clean: t.rule.Clean.Command, Notes: t.rule.Notes,
+		}
+		for _, p := range t.paths {
+			var excl []string
+			for j, o := range targets {
+				if j == i {
+					continue
+				}
+				for _, op := range o.paths {
+					if strictDescendant(op, p) {
+						excl = append(excl, op)
+					}
+				}
+			}
+			res, err := size.Measure(p, size.Options{Exclude: excl, Skip: skip, Seen: seen})
+			if err != nil {
+				it.Unreadable = append(it.Unreadable, p)
+				continue
+			}
+			it.Bytes += res.Bytes
+			if res.NewestMod.After(it.NewestMod) {
+				it.NewestMod = res.NewestMod
+			}
+			it.Unreadable = append(it.Unreadable, res.Unreadable...)
+		}
+		if t.child && t.rule.MinAgeDays > 0 &&
+			it.NewestMod.After(now.AddDate(0, 0, -t.rule.MinAgeDays)) {
+			continue
+		}
+		if it.Bytes == 0 {
+			continue
+		}
+		ruleItems[t.rule.ID] = append(ruleItems[t.rule.ID], len(items))
+		ruleSpec[t.rule.ID] = t.rule
+		items = append(items, it)
+	}
+
+	if env.Busy != nil {
+		for id, idxs := range ruleItems {
+			spec := ruleSpec[id].Busy
+			if len(spec.Processes) == 0 && len(spec.Ports) == 0 {
+				continue
+			}
+			b, reason := env.Busy.Check(ctx, spec)
+			for _, i := range idxs {
+				items[i].Busy, items[i].BusyReason = b, reason
+			}
+		}
+	}
+
+	sort.SliceStable(items, func(a, b int) bool {
+		if items[a].Category != items[b].Category {
+			return items[a].Category < items[b].Category
+		}
+		if items[a].Bytes != items[b].Bytes {
+			return items[a].Bytes > items[b].Bytes
+		}
+		return items[a].ID < items[b].ID
+	})
+	for _, it := range items {
+		rep.Totals[it.Risk] += it.Bytes
+	}
+	if items != nil {
+		rep.Items = items
+	}
+	return rep
+}
+
+func strictDescendant(p, parent string) bool {
+	return p != parent && strings.HasPrefix(p, parent+string(filepath.Separator))
+}
+
+func ignored(p string, ign []string) bool {
+	for _, i := range ign {
+		i = filepath.Clean(i)
+		if p == i || strings.HasPrefix(p, i+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
