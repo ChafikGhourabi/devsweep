@@ -102,8 +102,16 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 		skipped[r.ID][reason] = true
 		rep.Skipped = append(rep.Skipped, Skip{RuleID: r.ID, Category: r.Category, Reason: reason})
 	}
+	providerIDs := map[string]bool{}
+	for _, p := range env.Providers {
+		providerIDs[p.Info().ID] = true
+	}
 	for _, r := range rs {
 		if !r.AppliesTo(env.GOOS) {
+			continue
+		}
+		if providerIDs[r.ID] {
+			addSkip(r, "conflicts with provider "+r.ID)
 			continue
 		}
 		resolved := rules.Resolve(ctx, r, env.Runner, env.GOOS, env.Home, env.Getenv)

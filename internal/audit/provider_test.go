@@ -190,3 +190,34 @@ func TestProviderOrderPreserved(t *testing.T) {
 		t.Fatalf("first provider should win: %+v", rep.Items)
 	}
 }
+
+func TestProviderUnsafePathsDropped(t *testing.T) {
+	home := t.TempDir()
+	ok := filepath.Join(home, "ok")
+	write(t, filepath.Join(ok, "a.bin"), mib)
+	write(t, filepath.Join(home, "h.bin"), mib)
+	bad := map[string][]string{
+		"empty":     {""},
+		"relative":  {"rel/dir"},
+		"root":      {"/"},
+		"home":      {home},
+		"homeslash": {home + "/"},
+		"parent":    {filepath.Dir(home)},
+		"dotdot":    {filepath.Join(home, "ok", "..")},
+	}
+	var cands []Candidate
+	for name, ps := range bad {
+		cands = append(cands, Candidate{Suffix: name, Name: name, Risk: rules.Safe, Paths: ps})
+	}
+	cands = append(cands, Candidate{Suffix: "mixed", Name: "mixed", Risk: rules.Safe, Paths: []string{home, ok}})
+	rep := Run(context.Background(), nil, withProviders(env(home), fake(cands...)))
+	for name := range bad {
+		if _, found := byID(rep, "fake/"+name); found {
+			t.Errorf("unsafe candidate %s present", name)
+		}
+	}
+	m, found := byID(rep, "fake/mixed")
+	if !found || len(m.Paths) != 1 || m.Paths[0] != ok {
+		t.Fatalf("mixed %+v", m)
+	}
+}

@@ -385,3 +385,42 @@ func TestAuditSkipOwnedBy(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+func TestRuleIDCollidingWithProviderSkipped(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "r", "a.bin"), mib)
+	write(t, filepath.Join(home, "d", "a.bin"), mib)
+	p := fake(Candidate{Suffix: "d", Name: "D", Risk: rules.Review, Paths: []string{filepath.Join(home, "d")}})
+	rep := Run(context.Background(), []rules.Rule{rule("fake", "x", rules.Safe, "~/r")}, withProviders(env(home), p))
+	if got := skipReasons(rep, "fake"); len(got) != 1 || got[0] != "conflicts with provider fake" {
+		t.Fatalf("skips %v", got)
+	}
+	if _, ok := byID(rep, "fake"); ok {
+		t.Fatal("colliding rule produced an item")
+	}
+	if it, ok := byID(rep, "fake/d"); !ok || it.Risk != rules.Review {
+		t.Fatalf("provider item affected: %+v", rep.Items)
+	}
+}
+
+func TestDevToolsAvailable(t *testing.T) {
+	ctx := context.Background()
+	e := env(t.TempDir())
+	e.GOOS = "linux"
+	if !DevToolsAvailable(ctx, e) {
+		t.Fatal("linux always available")
+	}
+	e.GOOS = "darwin"
+	e.Runner = &execx.FakeRunner{Out: map[string][]byte{"xcode-select -p": []byte("/x\n")}}
+	if !DevToolsAvailable(ctx, e) {
+		t.Fatal("darwin with tools")
+	}
+	e.Runner = &execx.FakeRunner{Err: map[string]error{"xcode-select -p": os.ErrNotExist}}
+	if DevToolsAvailable(ctx, e) {
+		t.Fatal("darwin without tools")
+	}
+	e.Runner = &execx.FakeRunner{Missing: map[string]bool{"xcode-select": true}}
+	if DevToolsAvailable(ctx, e) {
+		t.Fatal("darwin without xcode-select")
+	}
+}
