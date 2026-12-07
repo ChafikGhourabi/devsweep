@@ -233,3 +233,63 @@ func TestXcodeprojAndOutsideHome(t *testing.T) {
 		t.Fatalf("%+v", cs)
 	}
 }
+
+func TestExplicitRootInsideCloudIgnored(t *testing.T) {
+	home := t.TempDir()
+	for _, c := range []string{"CloudStorage", "Mobile Documents"} {
+		p := filepath.Join(home, "Library", c, "Drive", "proj")
+		write(t, filepath.Join(p, "package.json"), "{}", 200*day)
+		mkdir(t, filepath.Join(p, "node_modules"))
+		cs, err := NewStale([]string{p}, 90).Collect(context.Background(), env(home, nil))
+		if !errors.Is(err, audit.ErrNotFound) || len(cs) != 0 {
+			t.Fatalf("%s: %+v %v", c, cs, err)
+		}
+	}
+}
+
+func TestProjectWithNoFilesSkipped(t *testing.T) {
+	home := t.TempDir()
+	a := filepath.Join(home, "code", "a")
+	write(t, filepath.Join(home, "code", "marker-target"), "x", 200*day)
+	mkdir(t, a)
+	if err := os.Symlink(filepath.Join(home, "code", "marker-target"), filepath.Join(a, "package.json")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(a, "node_modules", "dep", "i.js"), "x", 200*day)
+	b := filepath.Join(home, "code", "b")
+	mkdir(t, filepath.Join(b, "App.xcodeproj"))
+	mkdir(t, filepath.Join(b, "Pods"))
+	cs := collect(t, NewStale([]string{a, b}, 90), env(home, nil))
+	if len(cs) != 0 {
+		t.Fatalf("%+v", cs)
+	}
+}
+
+func TestNonPositiveStaleDaysDefaults(t *testing.T) {
+	home := t.TempDir()
+	for name, age := range map[string]time.Duration{"old": 100 * day, "new": 50 * day} {
+		p := filepath.Join(home, "code", name)
+		write(t, filepath.Join(p, "package.json"), "{}", age)
+		mkdir(t, filepath.Join(p, "node_modules"))
+	}
+	for _, d := range []int{0, -5} {
+		cs := collect(t, NewStale(nil, d), env(home, nil))
+		if suffixes(cs) != "code/old" {
+			t.Fatalf("days %d: %v", d, suffixes(cs))
+		}
+	}
+}
+
+func TestRootDedupSiblingOrdering(t *testing.T) {
+	home := t.TempDir()
+	a := filepath.Join(home, "a")
+	deep := filepath.Join(a, "c", "d", "e", "f", "g", "h") // depth 5 under a/c, 7 under a
+	write(t, filepath.Join(deep, "package.json"), "{}", 200*day)
+	mkdir(t, filepath.Join(deep, "node_modules"))
+	mkdir(t, filepath.Join(home, "a-b"))
+	roots := []string{a, filepath.Join(home, "a-b"), filepath.Join(a, "c")}
+	cs, err := NewStale(roots, 90).Collect(context.Background(), env(home, nil))
+	if err != nil || len(cs) != 0 {
+		t.Fatalf("%+v %v", cs, err)
+	}
+}

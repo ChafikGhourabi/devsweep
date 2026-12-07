@@ -35,6 +35,9 @@ type stale struct {
 // staleDays days. roots are already expanded; empty means the default roots
 // under the home directory.
 func NewStale(roots []string, staleDays int) audit.Provider {
+	if staleDays <= 0 {
+		staleDays = 90
+	}
 	return stale{roots: roots, days: staleDays}
 }
 
@@ -76,20 +79,31 @@ func (s stale) resolveRoots(home string) []string {
 			cands = append(cands, filepath.Join(home, d))
 		}
 	}
+	cloud := []string{
+		filepath.Join(home, "Library", "CloudStorage"),
+		filepath.Join(home, "Library", "Mobile Documents"),
+	}
 	var existing []string
 	for _, r := range cands {
 		r = filepath.Clean(r)
-		if isDir(r) {
+		inCloud := false
+		for _, c := range cloud {
+			inCloud = inCloud || under(r, c)
+		}
+		if !inCloud && isDir(r) {
 			existing = append(existing, r)
 		}
 	}
 	sort.Strings(existing)
 	var out []string
 	for _, r := range existing {
-		if len(out) > 0 && under(r, out[len(out)-1]) {
-			continue
+		nested := false
+		for _, k := range out {
+			nested = nested || under(r, k)
 		}
-		out = append(out, r)
+		if !nested {
+			out = append(out, r)
+		}
 	}
 	return out
 }
@@ -220,7 +234,7 @@ func (s stale) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, e
 			continue
 		}
 		last, fresh := lastActivity(ctx, env, p.path, threshold)
-		if fresh || !last.Before(threshold) {
+		if fresh || last.IsZero() || !last.Before(threshold) {
 			continue
 		}
 		display, suffix := p.path, p.path
