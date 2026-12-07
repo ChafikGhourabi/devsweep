@@ -38,7 +38,7 @@ Rules (YAML, in `internal/rules/builtin/`) cover places a path and a tool comman
 - `ai-tools`: AI coding tool data: Claude Code session transcripts, claude-mem memory store, Claude desktop VM bundle
 - `other`: unrecognised tool caches under `~/.cache` (review before deleting)
 
-Providers (Go code, in `internal/providers/`) cover tools whose state needs a real query. Each one is skipped (and listed as not applicable) when its tool is missing:
+Providers (Go code, in `internal/providers/`) cover tools whose state needs a real query. Each one is skipped (and counted as not applicable) when its tool is missing:
 
 - `xcode-simulators`: one item per Xcode simulator device, sized on disk, with `simctl delete` as the cleaner (macOS only)
 - `xcode-runtimes`: one item per installed simulator runtime (macOS only)
@@ -75,7 +75,7 @@ package-caches
 
 projects
   RISK    NAME                                                SIZE      AGE  HOW
-  review  Stale project ~/code/old-app (node_modules, .next)  ~1.8 GB  9mo  delete
+  review  Stale project ~/code/old-app (node_modules, .next)  ~1.8 GB   9mo  delete
 
 safe ~5.3 GB · review ~7.9 GB · backup ~0 B (backup items move to trash; they free space only when purged)
 
