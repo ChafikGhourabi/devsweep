@@ -1,15 +1,20 @@
 package providers
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ChafikGhourabi/devsweep/internal/config"
 	"github.com/ChafikGhourabi/devsweep/internal/paths"
 )
 
-func TestBuiltinEmptyForNow(t *testing.T) {
+func TestBuiltinRegistersProviders(t *testing.T) {
 	got := Builtin(config.Config{}, paths.Dirs{})
-	if got == nil || len(got) != 0 {
-		t.Fatalf("want non-nil empty slice, got %#v", got)
+	var ids []string
+	for _, p := range got {
+		ids = append(ids, p.Info().ID)
+	}
+	if strings.Join(ids, ",") != "xcode-simulators,xcode-runtimes" {
+		t.Fatalf("got %v", ids)
 	}
 }

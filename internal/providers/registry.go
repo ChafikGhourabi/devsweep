@@ -6,11 +6,15 @@ import (
 	"github.com/ChafikGhourabi/devsweep/internal/audit"
 	"github.com/ChafikGhourabi/devsweep/internal/config"
 	"github.com/ChafikGhourabi/devsweep/internal/paths"
+	"github.com/ChafikGhourabi/devsweep/internal/providers/xcode"
 )
 
 // Builtin returns every built-in provider. Later tasks append new providers
 // to the returned slice here, one line each.
 func Builtin(cfg config.Config, dirs paths.Dirs) []audit.Provider {
 	_, _ = cfg, dirs
-	return []audit.Provider{}
+	return []audit.Provider{
+		xcode.NewSimulators(),
+		xcode.NewRuntimes(),
+	}
 }
