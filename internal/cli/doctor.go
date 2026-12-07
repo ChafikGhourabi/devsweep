@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -45,13 +47,41 @@ func newDoctorCmd(out io.Writer, deps Deps) *cobra.Command {
 			if st.Env.Runner != nil {
 				runner = st.Env.Runner
 			}
+			tools := slices.Clone(doctorTools)
+			for _, p := range st.Env.Providers {
+				for _, t := range p.Info().Tools {
+					if !slices.Contains(tools, t) {
+						tools = append(tools, t)
+					}
+				}
+			}
 			fmt.Fprintln(out, "tools:")
-			for _, t := range doctorTools {
+			for _, t := range tools {
 				if p, err := runner.LookPath(t); err == nil {
 					fmt.Fprintf(out, "  %-9s %s\n", t, p)
 				} else {
 					fmt.Fprintf(out, "  %-9s not found\n", t)
 				}
+			}
+			fmt.Fprintln(out, "providers:")
+			for _, p := range st.Env.Providers {
+				info := p.Info()
+				if !info.AppliesTo(st.Env.GOOS) {
+					continue
+				}
+				var ts []string
+				for _, t := range info.Tools {
+					mark := "✓"
+					if _, err := runner.LookPath(t); err != nil {
+						mark = "✗"
+					}
+					ts = append(ts, t+" "+mark)
+				}
+				list := "none"
+				if len(ts) > 0 {
+					list = strings.Join(ts, ", ")
+				}
+				fmt.Fprintf(out, "  %s  tools: %s\n", info.ID, list)
 			}
 			fmt.Fprintln(out, "Full Disk Access: not required; protected folders are skipped")
 			return nil

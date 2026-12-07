@@ -32,7 +32,7 @@ func newInspectCmd(out io.Writer, deps Deps) *cobra.Command {
 				}
 			}
 			if len(matched) == 0 {
-				if printSkipped(out, st.Rules, rep.Skipped, x) {
+				if printSkipped(out, st.Rules, st.Env.Providers, rep.Skipped, x) {
 					return nil
 				}
 				return fmt.Errorf("no rule, item or category %q; see devsweep rules list", x)
@@ -40,6 +40,9 @@ func newInspectCmd(out io.Writer, deps Deps) *cobra.Command {
 			sources := map[string]string{}
 			for _, r := range st.Rules {
 				sources[r.ID] = r.Source
+			}
+			for _, p := range st.Env.Providers {
+				sources[p.Info().ID] = "provider"
 			}
 			for i, it := range matched {
 				if i > 0 {
@@ -88,15 +91,27 @@ func printItem(out io.Writer, it audit.Item, source, home string) {
 }
 
 func tildeSource(s, home string) string {
-	if s == "builtin" {
+	if s == "builtin" || s == "provider" {
 		return s
 	}
 	return tilde(s, home)
 }
 
 // printSkipped prints the definition of a rule that produced no item, with
-// the reasons it was skipped; false if x is not a known rule id.
-func printSkipped(out io.Writer, rs []rules.Rule, skips []audit.Skip, x string) bool {
+// the reasons it was skipped; false if x is not a known rule or provider id.
+func printSkipped(out io.Writer, rs []rules.Rule, ps []audit.Provider, skips []audit.Skip, x string) bool {
+	for _, p := range ps {
+		info := p.Info()
+		if info.ID != x {
+			continue
+		}
+		fmt.Fprintf(out, "%s (%s)\n  category: %s\n  source:   provider\n", info.Name, info.ID, info.Category)
+		if info.Notes != "" {
+			fmt.Fprintf(out, "  notes:    %s\n", strings.TrimSpace(info.Notes))
+		}
+		printSkipReasons(out, skips, x)
+		return true
+	}
 	for _, r := range rs {
 		if r.ID != x {
 			continue
@@ -113,12 +128,16 @@ func printSkipped(out io.Writer, rs []rules.Rule, skips []audit.Skip, x string) 
 				fmt.Fprintf(out, "    (command) %s\n", strings.Join(p.Command, " "))
 			}
 		}
-		for _, sk := range skips {
-			if sk.RuleID == x {
-				fmt.Fprintf(out, "%s: %s\n", x, sk.Reason)
-			}
-		}
+		printSkipReasons(out, skips, x)
 		return true
 	}
 	return false
+}
+
+func printSkipReasons(out io.Writer, skips []audit.Skip, id string) {
+	for _, sk := range skips {
+		if sk.RuleID == id {
+			fmt.Fprintf(out, "%s: %s\n", id, sk.Reason)
+		}
+	}
 }

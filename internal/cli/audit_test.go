@@ -324,3 +324,67 @@ func TestJSONContractSnakeCase(t *testing.T) {
 		}
 	}
 }
+
+type fakeProvider struct {
+	info  audit.ProviderInfo
+	cands []audit.Candidate
+	err   error
+}
+
+func (f fakeProvider) Info() audit.ProviderInfo { return f.info }
+func (f fakeProvider) Collect(context.Context, audit.Env) ([]audit.Candidate, error) {
+	return f.cands, f.err
+}
+
+func TestRulesListShowsProviders(t *testing.T) {
+	deps, _ := fixture(t)
+	deps.Providers = []audit.Provider{fakeProvider{info: audit.ProviderInfo{ID: "fake-prov", Name: "Fake", Category: "apple"}}}
+	out, _, err := run(t, deps, "rules", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "fake-prov") {
+			row = l
+		}
+	}
+	if row == "" || !strings.Contains(row, "provider") || !strings.Contains(row, "mixed") {
+		t.Errorf("missing provider row in:\n%s", out)
+	}
+}
+
+func TestInspectProviderSkipped(t *testing.T) {
+	deps, _ := fixture(t)
+	deps.Providers = []audit.Provider{fakeProvider{
+		info: audit.ProviderInfo{ID: "fake-prov", Name: "Fake", Category: "docker", Notes: "Some notes"},
+		err:  audit.ErrNotRunning,
+	}}
+	out, _, err := run(t, deps, "inspect", "fake-prov")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Fake (fake-prov)", "category: docker", "source:   provider", "notes:    Some notes", "fake-prov: not running"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestDoctorListsProviders(t *testing.T) {
+	deps, _ := fixture(t)
+	deps.Env.Runner = &execx.FakeRunner{Missing: map[string]bool{"zzgit": true}}
+	deps.Providers = []audit.Provider{
+		fakeProvider{info: audit.ProviderInfo{ID: "fake-a", Name: "A", Category: "x", Tools: []string{"zzxcrun", "zzgit"}}},
+		fakeProvider{info: audit.ProviderInfo{ID: "fake-b", Name: "B", Category: "x"}},
+	}
+	out, _, err := run(t, deps, "doctor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"providers:", "  fake-a  tools: zzxcrun ✓, zzgit ✗", "  fake-b  tools: none", "zzxcrun"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
