@@ -32,6 +32,9 @@ type runtimeInfo struct {
 }
 
 func (runtimes) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, error) {
+	if !audit.DevToolsAvailable(ctx, env) {
+		return nil, audit.ErrNotFound
+	}
 	if _, err := env.Runner.LookPath("xcrun"); err != nil {
 		return nil, audit.ErrNotFound
 	}

@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/ChafikGhourabi/devsweep/internal/audit"
 	"github.com/ChafikGhourabi/devsweep/internal/rules"
@@ -41,11 +43,35 @@ type dfVerbose struct {
 	}
 }
 
+// localEndpoint reports whether the docker CLI would talk to a local socket or
+// pipe. DOCKER_HOST wins; otherwise the active context's host is used. An
+// unknown endpoint counts as remote: never report or prune a host we can't see.
+func localEndpoint(ctx context.Context, env audit.Env) bool {
+	host := ""
+	if env.Getenv != nil {
+		host = env.Getenv("DOCKER_HOST")
+	}
+	if host == "" {
+		out, err := env.Runner.Run(ctx, "docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
+		if err != nil {
+			return false
+		}
+		host = strings.TrimSpace(string(out))
+	}
+	return strings.HasPrefix(host, "unix://") || strings.HasPrefix(host, "npipe://")
+}
+
 func (provider) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, error) {
 	if _, err := env.Runner.LookPath("docker"); err != nil {
 		return nil, audit.ErrNotFound
 	}
+	if !localEndpoint(ctx, env) {
+		return nil, errors.New("remote docker host")
+	}
 	if _, err := env.Runner.Run(ctx, "docker", "info", "--format", "{{.ServerVersion}}"); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return nil, err
+		}
 		return nil, audit.ErrNotRunning
 	}
 	summary, err := env.Runner.Run(ctx, "docker", "system", "df", "--format", "{{json .}}")

@@ -4,6 +4,7 @@ package execx
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -43,6 +44,10 @@ func (r OSRunner) Run(ctx context.Context, name string, args ...string) ([]byte,
 	cmd.Stdout = &out
 	cmd.WaitDelay = 200 * time.Millisecond
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			// Let callers tell a timeout or cancellation from a command failure.
+			err = errors.Join(err, ctx.Err())
+		}
 		return out.Bytes(), err
 	}
 	return out.Bytes(), nil

@@ -2,6 +2,7 @@ package execx
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,13 @@ func TestOSRunnerTimeout(t *testing.T) {
 	}
 	if time.Since(start) > time.Second {
 		t.Fatalf("took too long: %v", time.Since(start))
+	}
+}
+
+func TestOSRunnerTimeoutIsDeadlineExceeded(t *testing.T) {
+	_, err := OSRunner{Timeout: 100 * time.Millisecond}.Run(context.Background(), "sleep", "2")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v", err)
 	}
 }
 

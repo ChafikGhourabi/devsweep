@@ -91,6 +91,9 @@ func runtimeLabel(key string) string {
 }
 
 func (simulators) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, error) {
+	if !audit.DevToolsAvailable(ctx, env) {
+		return nil, audit.ErrNotFound
+	}
 	devs, err := listDevices(ctx, env)
 	if err != nil {
 		return nil, err

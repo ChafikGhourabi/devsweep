@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 )
 
 const (
+	ctxKey  = "docker context inspect --format {{.Endpoints.docker.Host}}"
 	infoKey = "docker info --format {{.ServerVersion}}"
 	dfKey   = "docker system df --format {{json .}}"
 	dfvKey  = "docker system df -v --format {{json .}}"
@@ -30,11 +32,12 @@ func fixture(t *testing.T, name string) []byte {
 func newEnv(t *testing.T) (audit.Env, *execx.FakeRunner) {
 	t.Helper()
 	r := &execx.FakeRunner{Out: map[string][]byte{
+		ctxKey:  []byte("unix:///var/run/docker.sock\n"),
 		infoKey: []byte("29.0.0\n"),
 		dfKey:   fixture(t, "df.jsonl"),
 		dfvKey:  fixture(t, "df_v.json"),
 	}}
-	return audit.Env{Home: t.TempDir(), GOOS: "linux", Runner: r}, r
+	return audit.Env{Home: t.TempDir(), GOOS: "linux", Runner: r, Getenv: func(string) string { return "" }}, r
 }
 
 func TestParseSize(t *testing.T) {
@@ -136,5 +139,81 @@ func TestDockerBadJSON(t *testing.T) {
 	r.Err = map[string]error{dfvKey: errors.New("boom")}
 	if _, err := New().Collect(context.Background(), env); err == nil || errors.Is(err, audit.ErrNotRunning) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestDockerRemoteHostEnvSkipped(t *testing.T) {
+	env, r := newEnv(t)
+	env.Getenv = func(k string) string {
+		if k == "DOCKER_HOST" {
+			return "tcp://203.0.113.5:2376"
+		}
+		return ""
+	}
+	_, err := New().Collect(context.Background(), env)
+	if err == nil || err.Error() != "remote docker host" || errors.Is(err, audit.ErrNotRunning) || errors.Is(err, audit.ErrNotFound) {
+		t.Fatalf("got %v", err)
+	}
+	for _, c := range r.Calls {
+		if strings.HasPrefix(c, "docker info") || strings.HasPrefix(c, "docker system") {
+			t.Errorf("remote host was queried: %s", c)
+		}
+	}
+}
+
+func TestDockerLocalHostEnvProceeds(t *testing.T) {
+	env, r := newEnv(t)
+	r.Out[ctxKey] = []byte("tcp://203.0.113.5:2376")
+	env.Getenv = func(k string) string {
+		if k == "DOCKER_HOST" {
+			return "unix:///run/user/1000/docker.sock"
+		}
+		return ""
+	}
+	if _, err := New().Collect(context.Background(), env); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDockerRemoteContextSkipped(t *testing.T) {
+	for name, setup := range map[string]func(r *execx.FakeRunner){
+		"tcp":     func(r *execx.FakeRunner) { r.Out[ctxKey] = []byte("tcp://203.0.113.5:2376\n") },
+		"ssh":     func(r *execx.FakeRunner) { r.Out[ctxKey] = []byte("ssh://user@host\n") },
+		"unknown": func(r *execx.FakeRunner) { r.Err = map[string]error{ctxKey: errors.New("no context")} },
+		"empty":   func(r *execx.FakeRunner) { r.Out[ctxKey] = []byte("\n") },
+	} {
+		env, r := newEnv(t)
+		setup(r)
+		_, err := New().Collect(context.Background(), env)
+		if err == nil || err.Error() != "remote docker host" {
+			t.Errorf("%s: got %v", name, err)
+		}
+		for _, c := range r.Calls {
+			if strings.HasPrefix(c, "docker info") || strings.HasPrefix(c, "docker system") {
+				t.Errorf("%s: queried %s", name, c)
+			}
+		}
+	}
+}
+
+func TestDockerLocalContextProceeds(t *testing.T) {
+	for _, host := range []string{"unix:///var/run/docker.sock", "npipe:////./pipe/docker_engine"} {
+		env, r := newEnv(t)
+		r.Out[ctxKey] = []byte(host + "\n")
+		cands, err := New().Collect(context.Background(), env)
+		if err != nil || len(cands) == 0 {
+			t.Fatalf("%s: %v %v", host, cands, err)
+		}
+	}
+}
+
+func TestDockerInfoTimeoutIsError(t *testing.T) {
+	for _, e := range []error{context.DeadlineExceeded, context.Canceled, fmt.Errorf("run: %w", context.DeadlineExceeded)} {
+		env, r := newEnv(t)
+		r.Err = map[string]error{infoKey: e}
+		_, err := New().Collect(context.Background(), env)
+		if !errors.Is(err, e) || errors.Is(err, audit.ErrNotRunning) {
+			t.Errorf("%v: got %v", e, err)
+		}
 	}
 }

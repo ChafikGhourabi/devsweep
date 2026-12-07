@@ -27,8 +27,10 @@ func fixture(t *testing.T, name, home string) []byte {
 	return []byte(strings.ReplaceAll(string(b), "@HOME@", home))
 }
 
+// env uses GOOS linux so the macOS-only Command Line Tools check is not in play;
+// TestXcodeProvidersSkipWithoutCommandLineTools covers it.
 func env(t *testing.T, r *execx.FakeRunner) audit.Env {
-	return audit.Env{Home: t.TempDir(), GOOS: "darwin", Runner: r}
+	return audit.Env{Home: t.TempDir(), GOOS: "linux", Runner: r}
 }
 
 func TestSimulatorsUnavailableGrouped(t *testing.T) {
@@ -145,5 +147,23 @@ func TestRuntimesNotFound(t *testing.T) {
 	e := env(t, &execx.FakeRunner{Err: map[string]error{runtimesKey: errors.New("exit 1")}})
 	if _, err := NewRuntimes().Collect(context.Background(), e); !errors.Is(err, audit.ErrNotFound) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestXcodeProvidersSkipWithoutCommandLineTools(t *testing.T) {
+	for name, p := range map[string]audit.Provider{"simulators": NewSimulators(), "runtimes": NewRuntimes()} {
+		r := &execx.FakeRunner{Err: map[string]error{"xcode-select -p": errors.New("exit 2")}}
+		e := audit.Env{Home: t.TempDir(), GOOS: "darwin", Runner: r}
+		if _, err := p.Collect(context.Background(), e); !errors.Is(err, audit.ErrNotFound) {
+			t.Errorf("%s: got %v", name, err)
+		}
+		for _, c := range r.Calls {
+			if strings.HasPrefix(c, "xcrun") {
+				t.Errorf("%s: called %s", name, c)
+			}
+		}
+		if len(r.Calls) != 1 {
+			t.Errorf("%s: calls %v", name, r.Calls)
+		}
 	}
 }

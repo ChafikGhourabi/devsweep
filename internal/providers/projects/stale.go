@@ -71,21 +71,42 @@ func isDir(p string) bool {
 	return err == nil && st.IsDir()
 }
 
-// resolveRoots returns existing, de-duplicated roots (outermost kept).
-func (s stale) resolveRoots(home string) []string {
+// resolveSymlinks returns p with symlinks resolved, or p cleaned when it does
+// not resolve (home and cloud folders may not exist).
+func resolveSymlinks(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return filepath.Clean(p)
+}
+
+// cloudDirs are the cloud-storage folders under home, symlinks resolved.
+func cloudDirs(home string) []string {
+	return []string{
+		resolveSymlinks(filepath.Join(home, "Library", "CloudStorage")),
+		resolveSymlinks(filepath.Join(home, "Library", "Mobile Documents")),
+	}
+}
+
+// resolveRoots returns the resolved home and the existing, de-duplicated,
+// symlink-resolved roots (outermost kept). A root that cannot be resolved is
+// dropped, and the cloud check runs on the resolved path, so a symlink into
+// cloud storage is never walked.
+func (s stale) resolveRoots(home string) (string, []string) {
+	home = resolveSymlinks(home)
 	cands := s.roots
 	if len(cands) == 0 {
 		for _, d := range defaultRoots {
 			cands = append(cands, filepath.Join(home, d))
 		}
 	}
-	cloud := []string{
-		filepath.Join(home, "Library", "CloudStorage"),
-		filepath.Join(home, "Library", "Mobile Documents"),
-	}
+	cloud := cloudDirs(home)
 	var existing []string
 	for _, r := range cands {
-		r = filepath.Clean(r)
+		r, err := filepath.EvalSymlinks(r)
+		if err != nil {
+			continue
+		}
 		inCloud := false
 		for _, c := range cloud {
 			inCloud = inCloud || under(r, c)
@@ -105,7 +126,7 @@ func (s stale) resolveRoots(home string) []string {
 			out = append(out, r)
 		}
 	}
-	return out
+	return home, out
 }
 
 type project struct {
@@ -114,6 +135,7 @@ type project struct {
 }
 
 type walker struct {
+	home      string
 	skipPaths []string
 	found     map[string]project
 }
@@ -139,7 +161,9 @@ func (w *walker) walk(dir string, depth int) {
 			isProject = true
 		}
 	}
-	if isProject {
+	// Home, or a folder containing it, is never a project: a stray marker file
+	// there must not turn ~/.gradle into a "build folder".
+	if isProject && !under(w.home, dir) {
 		p := project{path: dir}
 		for _, a := range artifactNames {
 			if have[a] {
@@ -168,7 +192,10 @@ func (w *walker) walk(dir string, depth int) {
 
 // lastActivity returns the project's last activity time, or reports that it
 // is newer than threshold (fresh) without finishing a full scan.
-func lastActivity(ctx context.Context, env audit.Env, dir string, threshold time.Time) (last time.Time, fresh bool) {
+func lastActivity(ctx context.Context, env audit.Env, useGit bool, dir string, threshold time.Time) (last time.Time, fresh bool) {
+	if !useGit {
+		return walkNewest(dir, threshold)
+	}
 	if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
 		out, err := env.Runner.Run(ctx, "git", "-C", dir, "log", "-1", "--format=%ct")
 		if err == nil {
@@ -178,7 +205,12 @@ func lastActivity(ctx context.Context, env audit.Env, dir string, threshold time
 			}
 		}
 	}
-	var newest time.Time
+	return walkNewest(dir, threshold)
+}
+
+// walkNewest finds the newest regular-file mtime under dir, stopping early
+// once something newer than threshold is seen.
+func walkNewest(dir string, threshold time.Time) (newest time.Time, fresh bool) {
 	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -209,7 +241,7 @@ func lastActivity(ctx context.Context, env audit.Env, dir string, threshold time
 }
 
 func (s stale) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, error) {
-	roots := s.resolveRoots(env.Home)
+	home, roots := s.resolveRoots(env.Home)
 	if len(roots) == 0 {
 		return nil, audit.ErrNotFound
 	}
@@ -218,13 +250,10 @@ func (s stale) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, e
 		now = time.Now()
 	}
 	threshold := now.Add(-time.Duration(s.days) * 24 * time.Hour)
-	w := &walker{
-		found: map[string]project{},
-		skipPaths: []string{
-			filepath.Join(env.Home, "Library", "CloudStorage"),
-			filepath.Join(env.Home, "Library", "Mobile Documents"),
-		},
-	}
+	w := &walker{home: home, found: map[string]project{}, skipPaths: cloudDirs(home)}
+	// Checked once per Collect: on macOS the git shim pops an install dialog
+	// when the Command Line Tools are missing.
+	useGit := audit.DevToolsAvailable(ctx, env)
 	for _, r := range roots {
 		w.walk(r, 0)
 	}
@@ -233,14 +262,18 @@ func (s stale) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, e
 		if len(p.artifacts) == 0 {
 			continue
 		}
-		last, fresh := lastActivity(ctx, env, p.path, threshold)
+		last, fresh := lastActivity(ctx, env, useGit, p.path, threshold)
 		if fresh || last.IsZero() || !last.Before(threshold) {
 			continue
 		}
-		display, suffix := p.path, p.path
-		if rel, err := filepath.Rel(env.Home, p.path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		display := p.path
+		suffix := strings.TrimLeft(filepath.ToSlash(p.path), "/")
+		if rel, err := filepath.Rel(home, p.path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			suffix = filepath.ToSlash(rel)
 			display = "~/" + suffix
+		}
+		if suffix == "" || suffix == "." {
+			continue
 		}
 		paths := make([]string, len(p.artifacts))
 		for i, a := range p.artifacts {
