@@ -1,0 +1,223 @@
+package audit
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"github.com/ChafikGhourabi/devsweep/internal/rules"
+)
+
+type fakeProvider struct {
+	info  ProviderInfo
+	cands []Candidate
+	err   error
+}
+
+func (f fakeProvider) Info() ProviderInfo { return f.info }
+func (f fakeProvider) Collect(context.Context, Env) ([]Candidate, error) {
+	return f.cands, f.err
+}
+
+func fake(cands ...Candidate) fakeProvider {
+	return fakeProvider{info: ProviderInfo{ID: "fake", Name: "Fake", Category: "tools"}, cands: cands}
+}
+
+func withProviders(e Env, ps ...Provider) Env {
+	e.Providers = ps
+	return e
+}
+
+func TestProviderPathCandidateMeasured(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "data")
+	write(t, filepath.Join(dir, "a.bin"), mib)
+	p := fake(Candidate{Suffix: "one", Name: "One", Risk: rules.Review, Paths: []string{dir},
+		Clean: []string{"fake clean"}, Notes: "n"})
+	rep := Run(context.Background(), nil, withProviders(env(home), p))
+	it, ok := byID(rep, "fake/one")
+	if !ok {
+		t.Fatalf("no item: %+v", rep)
+	}
+	if it.Category != "tools" || it.Risk != rules.Review || it.RuleID != "fake" || it.Name != "One" ||
+		it.Notes != "n" || len(it.Clean) != 1 || !near(it.Bytes, mib) {
+		t.Fatalf("item %+v", it)
+	}
+}
+
+func TestProviderReportedCandidate(t *testing.T) {
+	home := t.TempDir()
+	p := fake(Candidate{Suffix: "r", Name: "R", Risk: rules.Safe, Bytes: 5 << 20})
+	rep := Run(context.Background(), nil, withProviders(env(home), p))
+	it, ok := byID(rep, "fake/r")
+	if !ok {
+		t.Fatalf("no item: %+v", rep)
+	}
+	if it.Bytes != 5<<20 || it.Paths == nil || len(it.Paths) != 0 || it.Unreadable == nil ||
+		it.Clean == nil || rep.Totals[rules.Safe] != 5<<20 {
+		t.Fatalf("item %+v totals %v", it, rep.Totals)
+	}
+}
+
+func TestProviderReportedZeroDropped(t *testing.T) {
+	rep := Run(context.Background(), nil, withProviders(env(t.TempDir()),
+		fake(Candidate{Suffix: "z", Name: "Z", Risk: rules.Safe})))
+	if len(rep.Items) != 0 || len(skipReasons(rep, "fake")) != 1 || skipReasons(rep, "fake")[0] != "empty" {
+		t.Fatalf("%+v", rep)
+	}
+}
+
+func TestProviderOwnershipWithRule(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "proj", "node_modules", "a.bin"), mib)
+	write(t, filepath.Join(home, "proj", "node_modules", ".cache", "b.bin"), mib)
+	r := rule("cache", "x", rules.Safe, "~/proj/node_modules/.cache")
+	p := fake(Candidate{Suffix: "nm", Name: "NM", Risk: rules.Review,
+		Paths: []string{filepath.Join(home, "proj", "node_modules")}})
+	rep := Run(context.Background(), []rules.Rule{r}, withProviders(env(home), p))
+	c, _ := byID(rep, "cache")
+	n, _ := byID(rep, "fake/nm")
+	if !near(c.Bytes, mib) || !near(n.Bytes, mib) {
+		t.Fatalf("cache=%d nm=%d", c.Bytes, n.Bytes)
+	}
+	if !near(rep.Totals[rules.Safe]+rep.Totals[rules.Review], 2*mib) {
+		t.Fatalf("totals %v", rep.Totals)
+	}
+}
+
+func TestProviderRuleWinsSamePath(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "d", "a.bin"), mib)
+	p := fake(Candidate{Suffix: "d", Name: "D", Risk: rules.Review, Paths: []string{filepath.Join(home, "d")}})
+	rep := Run(context.Background(), []rules.Rule{rule("r", "x", rules.Safe, "~/d")}, withProviders(env(home), p))
+	if _, ok := byID(rep, "fake/d"); ok {
+		t.Fatalf("provider should lose: %+v", rep.Items)
+	}
+	if got := skipReasons(rep, "fake"); len(got) != 1 || got[0] != "owned by r" {
+		t.Fatalf("skips %v", got)
+	}
+}
+
+func TestProviderIgnoreHonoured(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "in", "a.bin"), mib)
+	write(t, filepath.Join(home, "out", "a.bin"), mib)
+	write(t, filepath.Join(home, "out", "sub", "b.bin"), mib)
+	p := fake(
+		Candidate{Suffix: "in", Name: "In", Risk: rules.Safe, Paths: []string{filepath.Join(home, "in")}},
+		Candidate{Suffix: "out", Name: "Out", Risk: rules.Safe, Paths: []string{filepath.Join(home, "out")}},
+	)
+	e := withProviders(env(home), p)
+	e.Ignore = []string{filepath.Join(home, "in"), filepath.Join(home, "out", "sub")}
+	rep := Run(context.Background(), nil, e)
+	if _, ok := byID(rep, "fake/in"); ok {
+		t.Fatal("ignored candidate present")
+	}
+	o, ok := byID(rep, "fake/out")
+	if !ok || !near(o.Bytes, mib) {
+		t.Fatalf("out %+v", o)
+	}
+}
+
+func TestProviderErrorsBecomeSkips(t *testing.T) {
+	cases := []struct {
+		name string
+		p    fakeProvider
+		want string
+	}{
+		{"notfound", fakeProvider{err: ErrNotFound}, "not found"},
+		{"notrunning", fakeProvider{err: ErrNotRunning}, "not running"},
+		{"wrapped", fakeProvider{err: errors.Join(errors.New("x"), ErrNotFound)}, "not found"},
+		{"boom", fakeProvider{err: errors.New("boom")}, "error: boom"},
+		{"empty", fakeProvider{}, "empty"},
+	}
+	for _, c := range cases {
+		c.p.info = ProviderInfo{ID: "fake", Category: "tools"}
+		rep := Run(context.Background(), nil, withProviders(env(t.TempDir()), c.p))
+		if len(rep.Items) != 0 || len(rep.Skipped) != 1 ||
+			rep.Skipped[0] != (Skip{RuleID: "fake", Category: "tools", Reason: c.want}) {
+			t.Errorf("%s: %+v", c.name, rep.Skipped)
+		}
+	}
+}
+
+func TestProviderOtherOSSilent(t *testing.T) {
+	other := "linux"
+	if runtime.GOOS == "linux" {
+		other = "darwin"
+	}
+	p := fake(Candidate{Suffix: "r", Name: "R", Risk: rules.Safe, Bytes: mib})
+	p.info.Platforms = []string{other}
+	rep := Run(context.Background(), nil, withProviders(env(t.TempDir()), p))
+	if len(rep.Items) != 0 || len(rep.Skipped) != 0 {
+		t.Fatalf("%+v", rep)
+	}
+}
+
+func TestProviderAppliesTo(t *testing.T) {
+	if !(ProviderInfo{}).AppliesTo("darwin") || (ProviderInfo{Platforms: []string{"linux"}}).AppliesTo("darwin") ||
+		!(ProviderInfo{Platforms: []string{"linux", "darwin"}}).AppliesTo("darwin") {
+		t.Fatal("AppliesTo")
+	}
+}
+
+func TestProviderBusyCarried(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "d", "a.bin"), mib)
+	p := fake(
+		Candidate{Suffix: "p", Name: "P", Risk: rules.Safe, Paths: []string{filepath.Join(home, "d")},
+			Busy: true, BusyReason: "booted"},
+	)
+	e := withProviders(env(home), p)
+	e.Busy = stubBusy{} // must not override provider busy state
+	rep := Run(context.Background(), nil, e)
+	it, _ := byID(rep, "fake/p")
+	if !it.Busy || it.BusyReason != "booted" {
+		t.Fatalf("%+v", it)
+	}
+}
+
+func TestProviderOrderPreserved(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "d", "a.bin"), mib)
+	d := []string{filepath.Join(home, "d")}
+	a := fakeProvider{info: ProviderInfo{ID: "a", Category: "c"}, cands: []Candidate{{Suffix: "x", Name: "A", Risk: rules.Safe, Paths: d}}}
+	b := fakeProvider{info: ProviderInfo{ID: "b", Category: "c"}, cands: []Candidate{{Suffix: "x", Name: "B", Risk: rules.Safe, Paths: d}}}
+	rep := Run(context.Background(), nil, withProviders(env(home), a, b))
+	if _, ok := byID(rep, "a/x"); !ok {
+		t.Fatalf("first provider should win: %+v", rep.Items)
+	}
+}
+
+func TestProviderUnsafePathsDropped(t *testing.T) {
+	home := t.TempDir()
+	ok := filepath.Join(home, "ok")
+	write(t, filepath.Join(ok, "a.bin"), mib)
+	write(t, filepath.Join(home, "h.bin"), mib)
+	bad := map[string][]string{
+		"empty":     {""},
+		"relative":  {"rel/dir"},
+		"root":      {"/"},
+		"home":      {home},
+		"homeslash": {home + "/"},
+		"parent":    {filepath.Dir(home)},
+		"dotdot":    {filepath.Join(home, "ok", "..")},
+	}
+	var cands []Candidate
+	for name, ps := range bad {
+		cands = append(cands, Candidate{Suffix: name, Name: name, Risk: rules.Safe, Paths: ps})
+	}
+	cands = append(cands, Candidate{Suffix: "mixed", Name: "mixed", Risk: rules.Safe, Paths: []string{home, ok}})
+	rep := Run(context.Background(), nil, withProviders(env(home), fake(cands...)))
+	for name := range bad {
+		if _, found := byID(rep, "fake/"+name); found {
+			t.Errorf("unsafe candidate %s present", name)
+		}
+	}
+	m, found := byID(rep, "fake/mixed")
+	if !found || len(m.Paths) != 1 || m.Paths[0] != ok {
+		t.Fatalf("mixed %+v", m)
+	}
+}

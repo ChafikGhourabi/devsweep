@@ -27,15 +27,34 @@ tar xzf devsweep_*_darwin_arm64.tar.gz && ./devsweep version
 go install github.com/ChafikGhourabi/devsweep/cmd/devsweep@latest
 ```
 
+## What devsweep looks at
+
+Rules (YAML, in `internal/rules/builtin/`) cover places a path and a tool command can describe, grouped by category:
+
+- `apple`: Xcode DerivedData, archives, device support, simulator caches
+- `android`: Gradle caches and wrapper distributions, SDK system images
+- `package-caches`: npm, pnpm, yarn, pip, uv, Homebrew and similar caches
+- `editors`: editor and IDE caches
+- `ai-tools`: AI coding tool data: Claude Code session transcripts, claude-mem memory store, Claude desktop VM bundle
+- `other`: unrecognised tool caches under `~/.cache` (review before deleting)
+
+Providers (Go code, in `internal/providers/`) cover tools whose state needs a real query. Each one is skipped (and counted as not applicable) when its tool or folder is missing, or when the tool isn't usable (for example Docker not running, or a remote Docker host):
+
+- `xcode-simulators`: one item per Xcode simulator device, sized on disk, with `simctl delete` as the cleaner (macOS only)
+- `xcode-runtimes`: one item per installed, deletable simulator runtime, with the size Xcode reports (macOS only)
+- `android-avds`: one item per Android Virtual Device, with `avdmanager delete avd`
+- `docker`: build cache, untagged images, unused images and stopped containers as totals, plus one `backup` item per unused volume (from `docker system df -v`); shows `not running` when the daemon is down
+- `stale-projects`: build folders (`node_modules`, `.next`, `target`, ...) in project directories untouched for `stale_days` (set `project_roots` and `stale_days` in `config.yaml`)
+
 ## Commands
 
 | Command | What it does |
 | --- | --- |
 | `devsweep scan [path]` | Largest folders under a path (default: home), plus volume free space. |
 | `devsweep audit [--category C] [--json]` | Reclaimable items grouped by category, with risk, size, age and how to clean them. |
-| `devsweep inspect <id\|category>` | Everything known about one item, rule or category: paths, size, busy state, rule source. |
+| `devsweep inspect <id\|category>` | Everything known about one item, rule, provider or category: paths, size, busy state, source. Provider items have IDs like `xcode-simulators/<udid>`. |
 | `devsweep rules list [--all]` | Rules that apply to this OS (all with `--all`) and where they come from. |
-| `devsweep doctor` | OS, config and state locations, loaded rules (and skipped invalid ones), external tools found. |
+| `devsweep doctor` | OS, config and state locations, loaded rules (and skipped invalid ones), providers and the tools they use, external tools found. |
 
 devsweep never modifies anything you own (it only creates its own config file at `~/.config/devsweep/config.yaml`). It reads sizes, runs only read-only helper commands, and does not need Full Disk Access (protected folders are skipped).
 
@@ -46,11 +65,21 @@ android
   RISK  NAME           SIZE      AGE  HOW
   safe  Gradle caches  ~4.2 GB   2d   delete
 
+apple
+  RISK    NAME                              SIZE      AGE    HOW
+  review  Simulator: iPhone 16 (iOS 26.5)   ~6.1 GB   12d    xcrun simctl delete 0A1B2C3D-0000-4000-8000-000000000001
+
 package-caches
   RISK  NAME           SIZE      AGE  HOW
   safe  uv cache       ~1.1 GB   5d   uv cache prune
 
-safe ~5.3 GB · review ~0 B · backup ~0 B (backup items move to trash; they free space only when purged)
+projects
+  RISK    NAME                                                SIZE      AGE  HOW
+  review  Stale project ~/code/old-app (node_modules, .next)  ~1.8 GB   9mo  delete
+
+safe ~5.3 GB · review ~7.9 GB · backup ~0 B (backup items move to trash; they free space only when purged)
+
+not running: docker
 ```
 
 Risk levels: `safe` (regenerated automatically), `review` (check first), `backup` (may hold data you want; moves to trash and frees space only when purged).

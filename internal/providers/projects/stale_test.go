@@ -1,0 +1,389 @@
+package projects
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ChafikGhourabi/devsweep/internal/audit"
+	"github.com/ChafikGhourabi/devsweep/internal/execx"
+)
+
+var now = time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+
+func write(t *testing.T, p, s string, age time.Duration) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mt := now.Add(-age)
+	if err := os.Chtimes(p, mt, mt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// tmp returns a symlink-free temp dir; the provider resolves symlinks, and
+// macOS temp dirs live behind /var -> /private/var.
+func tmp(t *testing.T) string {
+	t.Helper()
+	d, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+const day = 24 * time.Hour
+
+func mkdir(t *testing.T, p string) {
+	t.Helper()
+	if err := os.MkdirAll(p, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func env(home string, r *execx.FakeRunner) audit.Env {
+	if r == nil {
+		r = &execx.FakeRunner{}
+	}
+	return audit.Env{Home: home, GOOS: "linux", Runner: r, Now: now, Getenv: func(string) string { return "" }}
+}
+
+func collect(t *testing.T, p audit.Provider, e audit.Env) []audit.Candidate {
+	t.Helper()
+	c, err := p.Collect(context.Background(), e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func suffixes(cs []audit.Candidate) string {
+	var s []string
+	for _, c := range cs {
+		s = append(s, c.Suffix)
+	}
+	return strings.Join(s, ",")
+}
+
+func TestStaleNodeProject(t *testing.T) {
+	home := tmp(t)
+	p := filepath.Join(home, "code", "app")
+	write(t, filepath.Join(p, "package.json"), "{}", 200*day)
+	write(t, filepath.Join(p, "src", "a.js"), "x", 150*day)
+	mkdir(t, filepath.Join(p, "node_modules", "dep"))
+	mkdir(t, filepath.Join(p, "build"))
+	cs := collect(t, NewStale(nil, 90), env(home, nil))
+	if len(cs) != 1 {
+		t.Fatalf("%+v", cs)
+	}
+	c := cs[0]
+	if c.Suffix != "code/app" || c.Name != "Stale project ~/code/app (node_modules, build)" {
+		t.Fatalf("%+v", c)
+	}
+	if c.Risk != "review" || len(c.Clean) != 0 || len(c.Paths) != 2 || c.Paths[0] != filepath.Join(p, "node_modules") {
+		t.Fatalf("%+v", c)
+	}
+	if c.Notes != "Untouched for 150 days; reinstall or rebuild to restore" {
+		t.Fatal(c.Notes)
+	}
+	info := NewStale(nil, 90).Info()
+	if info.ID != "stale-projects" || info.Category != "projects" || len(info.Tools) != 1 || info.Tools[0] != "git" {
+		t.Fatalf("%+v", info)
+	}
+}
+
+func TestFreshProjectSkipped(t *testing.T) {
+	home := tmp(t)
+	p := filepath.Join(home, "code", "app")
+	write(t, filepath.Join(p, "package.json"), "{}", 200*day)
+	write(t, filepath.Join(p, "src", "a.js"), "x", 5*day)
+	mkdir(t, filepath.Join(p, "node_modules"))
+	if cs := collect(t, NewStale(nil, 90), env(home, nil)); len(cs) != 0 {
+		t.Fatalf("%+v", cs)
+	}
+}
+
+func TestGitDateWins(t *testing.T) {
+	home := tmp(t)
+	p := filepath.Join(home, "code", "app")
+	write(t, filepath.Join(p, "package.json"), "{}", 1*day)
+	mkdir(t, filepath.Join(p, ".git"))
+	mkdir(t, filepath.Join(p, "node_modules"))
+	key := "git -C " + p + " log -1 --format=%ct"
+	ts := now.Add(-200 * day).Unix()
+	r := &execx.FakeRunner{Out: map[string][]byte{key: []byte(strconv.FormatInt(ts, 10) + "\n")}}
+	cs := collect(t, NewStale(nil, 90), env(home, r))
+	if len(cs) != 1 || !strings.Contains(cs[0].Notes, "200 days") {
+		t.Fatalf("%+v", cs)
+	}
+}
+
+func TestGitFailureFallsBackToMtime(t *testing.T) {
+	home := tmp(t)
+	p := filepath.Join(home, "code", "app")
+	write(t, filepath.Join(p, "package.json"), "{}", 1*day)
+	mkdir(t, filepath.Join(p, ".git"))
+	mkdir(t, filepath.Join(p, "node_modules"))
+	key := "git -C " + p + " log -1 --format=%ct"
+	r := &execx.FakeRunner{Err: map[string]error{key: errors.New("boom")}}
+	if cs := collect(t, NewStale(nil, 90), env(home, r)); len(cs) != 0 {
+		t.Fatalf("%+v", cs)
+	}
+}
+
+func TestMonorepoNested(t *testing.T) {
+	home := tmp(t)
+	root := filepath.Join(home, "code", "mono")
+	write(t, filepath.Join(root, "package.json"), "{}", 200*day)
+	write(t, filepath.Join(root, "packages", "a", "package.json"), "{}", 200*day)
+	mkdir(t, filepath.Join(root, "node_modules"))
+	mkdir(t, filepath.Join(root, "packages", "a", "node_modules"))
+	mkdir(t, filepath.Join(root, "packages", "a", "dist"))
+	cs := collect(t, NewStale(nil, 90), env(home, nil))
+	if suffixes(cs) != "code/mono,code/mono/packages/a" {
+		t.Fatalf("%v", suffixes(cs))
+	}
+	if len(cs[0].Paths) != 1 || len(cs[1].Paths) != 2 {
+		t.Fatalf("%+v", cs)
+	}
+}
+
+func TestSymlinkLoopAndSymlinkedArtifact(t *testing.T) {
+	home := tmp(t)
+	p := filepath.Join(home, "code", "app")
+	write(t, filepath.Join(p, "package.json"), "{}", 200*day)
+	mkdir(t, filepath.Join(p, "build"))
+	elsewhere := filepath.Join(home, "elsewhere")
+	mkdir(t, elsewhere)
+	if err := os.Symlink(elsewhere, filepath.Join(p, "node_modules")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "code"), filepath.Join(p, "loop")); err != nil {
+		t.Fatal(err)
+	}
+	cs := collect(t, NewStale(nil, 90), env(home, nil))
+	if len(cs) != 1 || len(cs[0].Paths) != 1 || cs[0].Paths[0] != filepath.Join(p, "build") {
+		t.Fatalf("%+v", cs)
+	}
+}
+
+func TestCloudAndHiddenSkipped(t *testing.T) {
+	home := tmp(t)
+	old := 200 * day
+	for _, p := range []string{
+		filepath.Join(home, "Library", "CloudStorage", "x", "app"),
+		filepath.Join(home, "Library", "Mobile Documents", "app"),
+		filepath.Join(home, "code", ".hidden", "app"),
+		filepath.Join(home, "code", "Library", "app"),
+	} {
+		write(t, filepath.Join(p, "package.json"), "{}", old)
+		mkdir(t, filepath.Join(p, "node_modules"))
+	}
+	roots := []string{filepath.Join(home, "Library", "CloudStorage"), filepath.Join(home, "Library"), filepath.Join(home, "code")}
+	if cs := collect(t, NewStale(roots, 90), env(home, nil)); len(cs) != 0 {
+		t.Fatalf("%+v", cs)
+	}
+}
+
+func TestDefaultRootsMissing(t *testing.T) {
+	_, err := NewStale(nil, 90).Collect(context.Background(), env(tmp(t), nil))
+	if !errors.Is(err, audit.ErrNotFound) {
+		t.Fatal(err)
+	}
+	_, err = NewStale([]string{"/nonexistent/devsweep-x"}, 90).Collect(context.Background(), env(tmp(t), nil))
+	if !errors.Is(err, audit.ErrNotFound) {
+		t.Fatal(err)
+	}
+}
+
+func TestDepthLimit(t *testing.T) {
+	home := tmp(t)
+	root := filepath.Join(home, "code")
+	ok := filepath.Join(root, "a", "b", "c", "d", "e") // depth 5
+	deep := filepath.Join(root, "a", "b", "c", "d", "e", "f")
+	for _, p := range []string{ok, deep} {
+		write(t, filepath.Join(p, "package.json"), "{}", 200*day)
+		mkdir(t, filepath.Join(p, "node_modules"))
+	}
+	cs := collect(t, NewStale([]string{root}, 90), env(home, nil))
+	if suffixes(cs) != "code/a/b/c/d/e" {
+		t.Fatalf("%v", suffixes(cs))
+	}
+}
+
+func TestNestedRootsDeduplicated(t *testing.T) {
+	home := tmp(t)
+	p := filepath.Join(home, "code", "app")
+	write(t, filepath.Join(p, "go.mod"), "x", 200*day)
+	mkdir(t, filepath.Join(p, "build"))
+	roots := []string{p, filepath.Join(home, "code"), filepath.Join(home, "code")}
+	cs := collect(t, NewStale(roots, 90), env(home, nil))
+	if len(cs) != 1 {
+		t.Fatalf("%+v", cs)
+	}
+}
+
+func TestXcodeprojAndOutsideHome(t *testing.T) {
+	home := tmp(t)
+	other := tmp(t)
+	p := filepath.Join(other, "ios")
+	mkdir(t, filepath.Join(p, "App.xcodeproj"))
+	write(t, filepath.Join(p, "main.swift"), "x", 200*day)
+	mkdir(t, filepath.Join(p, "Pods"))
+	cs := collect(t, NewStale([]string{other}, 90), env(home, nil))
+	if len(cs) != 1 || cs[0].Suffix != strings.TrimPrefix(p, "/") {
+		t.Fatalf("%+v", cs)
+	}
+}
+
+func TestExplicitRootInsideCloudIgnored(t *testing.T) {
+	home := tmp(t)
+	for _, c := range []string{"CloudStorage", "Mobile Documents"} {
+		p := filepath.Join(home, "Library", c, "Drive", "proj")
+		write(t, filepath.Join(p, "package.json"), "{}", 200*day)
+		mkdir(t, filepath.Join(p, "node_modules"))
+		cs, err := NewStale([]string{p}, 90).Collect(context.Background(), env(home, nil))
+		if !errors.Is(err, audit.ErrNotFound) || len(cs) != 0 {
+			t.Fatalf("%s: %+v %v", c, cs, err)
+		}
+	}
+}
+
+func TestProjectWithNoFilesSkipped(t *testing.T) {
+	home := tmp(t)
+	a := filepath.Join(home, "code", "a")
+	write(t, filepath.Join(home, "code", "marker-target"), "x", 200*day)
+	mkdir(t, a)
+	if err := os.Symlink(filepath.Join(home, "code", "marker-target"), filepath.Join(a, "package.json")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(a, "node_modules", "dep", "i.js"), "x", 200*day)
+	b := filepath.Join(home, "code", "b")
+	mkdir(t, filepath.Join(b, "App.xcodeproj"))
+	mkdir(t, filepath.Join(b, "Pods"))
+	cs := collect(t, NewStale([]string{a, b}, 90), env(home, nil))
+	if len(cs) != 0 {
+		t.Fatalf("%+v", cs)
+	}
+}
+
+func TestNonPositiveStaleDaysDefaults(t *testing.T) {
+	home := tmp(t)
+	for name, age := range map[string]time.Duration{"old": 100 * day, "new": 50 * day} {
+		p := filepath.Join(home, "code", name)
+		write(t, filepath.Join(p, "package.json"), "{}", age)
+		mkdir(t, filepath.Join(p, "node_modules"))
+	}
+	for _, d := range []int{0, -5} {
+		cs := collect(t, NewStale(nil, d), env(home, nil))
+		if suffixes(cs) != "code/old" {
+			t.Fatalf("days %d: %v", d, suffixes(cs))
+		}
+	}
+}
+
+func TestRootDedupSiblingOrdering(t *testing.T) {
+	home := tmp(t)
+	a := filepath.Join(home, "a")
+	deep := filepath.Join(a, "c", "d", "e", "f", "g", "h") // depth 5 under a/c, 7 under a
+	write(t, filepath.Join(deep, "package.json"), "{}", 200*day)
+	mkdir(t, filepath.Join(deep, "node_modules"))
+	mkdir(t, filepath.Join(home, "a-b"))
+	roots := []string{a, filepath.Join(home, "a-b"), filepath.Join(a, "c")}
+	cs, err := NewStale(roots, 90).Collect(context.Background(), env(home, nil))
+	if err != nil || len(cs) != 0 {
+		t.Fatalf("%+v %v", cs, err)
+	}
+}
+
+func TestSymlinkedRootIntoCloudIgnored(t *testing.T) {
+	for _, c := range []string{"CloudStorage", "Mobile Documents"} {
+		home := tmp(t)
+		p := filepath.Join(home, "Library", c, "Drop", "proj")
+		write(t, filepath.Join(p, "package.json"), "{}", 200*day)
+		mkdir(t, filepath.Join(p, "node_modules"))
+		mkdir(t, filepath.Join(home, "elsewhere"))
+		if err := os.Symlink(filepath.Join(home, "Library", c, "Drop"), filepath.Join(home, "code")); err != nil {
+			t.Fatal(err)
+		}
+		for _, roots := range [][]string{nil, {filepath.Join(home, "code")}} {
+			cs, err := NewStale(roots, 90).Collect(context.Background(), env(home, nil))
+			if !errors.Is(err, audit.ErrNotFound) || len(cs) != 0 {
+				t.Fatalf("%s %v: %+v %v", c, roots, cs, err)
+			}
+		}
+	}
+}
+
+func TestSymlinkedHomeStillWorks(t *testing.T) {
+	real := tmp(t)
+	link := filepath.Join(tmp(t), "home")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(real, "code", "app")
+	write(t, filepath.Join(p, "package.json"), "{}", 200*day)
+	mkdir(t, filepath.Join(p, "node_modules"))
+	cs := collect(t, NewStale(nil, 90), env(link, nil))
+	if len(cs) != 1 || cs[0].Suffix != "code/app" || cs[0].Paths[0] != filepath.Join(p, "node_modules") {
+		t.Fatalf("%+v", cs)
+	}
+}
+
+func TestHomeNeverAProject(t *testing.T) {
+	home := tmp(t)
+	write(t, filepath.Join(home, "package.json"), "{}", 200*day)
+	mkdir(t, filepath.Join(home, ".gradle", "caches"))
+	mkdir(t, filepath.Join(home, "build"))
+	write(t, filepath.Join(filepath.Dir(home), "go.mod"), "x", 200*day)
+	mkdir(t, filepath.Join(filepath.Dir(home), "build"))
+	cs, err := NewStale([]string{home, filepath.Dir(home)}, 90).Collect(context.Background(), env(home, nil))
+	if err != nil || len(cs) != 0 {
+		t.Fatalf("%+v %v", cs, err)
+	}
+}
+
+func TestOutsideHomeSuffixHasNoDoubleSlash(t *testing.T) {
+	home, other := tmp(t), tmp(t)
+	p := filepath.Join(other, "ios")
+	mkdir(t, filepath.Join(p, "App.xcodeproj"))
+	write(t, filepath.Join(p, "main.swift"), "x", 200*day)
+	mkdir(t, filepath.Join(p, "Pods"))
+	cs := collect(t, NewStale([]string{other}, 90), env(home, nil))
+	if len(cs) != 1 || strings.HasPrefix(cs[0].Suffix, "/") || cs[0].Suffix != strings.TrimPrefix(p, "/") ||
+		strings.Contains("stale-projects/"+cs[0].Suffix, "//") {
+		t.Fatalf("%+v", cs)
+	}
+}
+
+func TestNoGitWithoutCommandLineTools(t *testing.T) {
+	home := tmp(t)
+	p := filepath.Join(home, "code", "app")
+	write(t, filepath.Join(p, "package.json"), "{}", 200*day)
+	mkdir(t, filepath.Join(p, ".git"))
+	mkdir(t, filepath.Join(p, "node_modules"))
+	r := &execx.FakeRunner{Err: map[string]error{"xcode-select -p": errors.New("exit 2")}}
+	e := env(home, r)
+	e.GOOS = "darwin"
+	cs := collect(t, NewStale(nil, 90), e)
+	if len(cs) != 1 { // mtime fallback still finds the stale project
+		t.Fatalf("%+v", cs)
+	}
+	for _, c := range r.Calls {
+		if strings.HasPrefix(c, "git") {
+			t.Errorf("git called: %s", c)
+		}
+	}
+	if len(r.Calls) != 1 {
+		t.Errorf("xcode-select should run once per Collect: %v", r.Calls)
+	}
+}

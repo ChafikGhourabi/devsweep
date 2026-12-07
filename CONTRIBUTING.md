@@ -35,6 +35,41 @@ Add the rule to the fake-home test in `internal/rules/builtin_test.go` when it
 needs a new fixture. You can try a rule without rebuilding by dropping it in
 `~/.config/devsweep/rules/` and running `devsweep audit`.
 
+## Writing a provider
+
+Use a provider (Go code) instead of a rule when the data needs a real query:
+a tool's JSON, a state file, a daemon. Providers live in
+`internal/providers/<name>/` and implement `audit.Provider`:
+
+```go
+type Provider interface {
+    Info() ProviderInfo                                   // ID, Name, Category, Platforms, Tools
+    Collect(ctx context.Context, env Env) ([]Candidate, error)
+}
+```
+
+- **Errors:** return `audit.ErrNotFound` (tool or folder missing),
+  `audit.ErrNotRunning` (daemon down) or a plain error (shown as
+  `error: <message>`). A failing provider is skipped, never fatal. Run
+  external commands only through `env.Runner` (`execx.Runner`).
+- **Candidate fields:** `Suffix` (item ID becomes `<provider-id>/<suffix>` and
+  must be stable across runs: UDID, name, project path relative to home),
+  `Name`, `Risk`, `Paths` (measured by devsweep, ownership applies) or `Bytes`
+  (tool-reported size, only when there are no paths), `NewestMod`, `Clean`
+  (argv, never run today), `Notes`, `Busy` and `BusyReason`.
+- **Scope roots:** declare the one directory tree a provider may touch (for
+  example `~/Library/Developer/CoreSimulator/Devices`). Drop every path
+  outside it before returning, with a lexical check that fails closed:
+  reject relative paths, `..` segments, the root itself and anything not
+  strictly below it. Never measure a path you did not verify.
+- **Busy:** decide from exact state fields (a device's `state`, a process's
+  argv tokens), never a substring of a whole command line.
+- **Fixtures:** put real tool output shapes in `testdata/`, but with
+  synthetic names (no real projects, images, volumes or UDIDs from your
+  machine); build file trees in `t.TempDir()` and use `execx.FakeRunner`.
+- **Register:** add one line to `Builtin` in `internal/providers/registry.go`
+  and update the expected IDs in `internal/providers/registry_test.go`.
+
 ## Development
 
 ```sh

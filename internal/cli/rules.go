@@ -2,6 +2,7 @@ package cli
 
 import (
 	"io"
+	"sort"
 
 	"github.com/spf13/cobra"
 
@@ -21,7 +22,7 @@ func newRulesCmd(out io.Writer, deps Deps) *cobra.Command {
 				return err
 			}
 			warnSkipped(cmd.ErrOrStderr(), st.Warnings)
-			rows := [][]string{{"ID", "CATEGORY", "RISK", "SOURCE"}}
+			var body [][]string
 			for _, r := range st.Rules {
 				if !all && !r.AppliesTo(st.Env.GOOS) {
 					continue
@@ -30,8 +31,22 @@ func newRulesCmd(out io.Writer, deps Deps) *cobra.Command {
 				if src == "" {
 					src = "builtin"
 				}
-				rows = append(rows, []string{r.ID, r.Category, string(r.Risk), tildeSource(src, st.Env.Home)})
+				body = append(body, []string{r.ID, r.Category, string(r.Risk), tildeSource(src, st.Env.Home)})
 			}
+			for _, p := range st.Env.Providers {
+				info := p.Info()
+				if !all && !info.AppliesTo(st.Env.GOOS) {
+					continue
+				}
+				body = append(body, []string{info.ID, info.Category, "mixed", "provider"})
+			}
+			sort.SliceStable(body, func(i, j int) bool {
+				if body[i][1] != body[j][1] {
+					return body[i][1] < body[j][1]
+				}
+				return body[i][0] < body[j][0]
+			})
+			rows := append([][]string{{"ID", "CATEGORY", "RISK", "SOURCE"}}, body...)
 			format.Table(out, rows)
 			return nil
 		},

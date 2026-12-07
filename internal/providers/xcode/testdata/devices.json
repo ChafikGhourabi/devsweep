@@ -1,0 +1,8 @@
+{"devices":{
+"com.apple.CoreSimulator.SimRuntime.iOS-26-5":[
+{"udid":"AAAA-1111","name":"Test Phone A","state":"Shutdown","isAvailable":true,"dataPath":"@HOME@/Library/Developer/CoreSimulator/Devices/AAAA-1111/data","dataPathSize":1000,"logPath":"x","deviceTypeIdentifier":"t"},
+{"udid":"BBBB-2222","name":"Test Phone B","state":"Booted","isAvailable":true,"dataPath":"@HOME@/Library/Developer/CoreSimulator/Devices/BBBB-2222/data","dataPathSize":1000,"logPath":"x","deviceTypeIdentifier":"t"}],
+"com.apple.CoreSimulator.SimRuntime.iOS-17-0":[
+{"udid":"CCCC-3333","name":"Old Phone","state":"Shutdown","isAvailable":false,"availabilityError":"runtime profile not found","dataPath":"@HOME@/Library/Developer/CoreSimulator/Devices/CCCC-3333/data","dataPathSize":1000,"logPath":"x","deviceTypeIdentifier":"t"},
+{"udid":"DDDD-4444","name":"Old Pad","state":"Shutdown","isAvailable":false,"availabilityError":"runtime profile not found","dataPath":"@HOME@/Library/Developer/CoreSimulator/Devices/DDDD-4444/data","dataPathSize":1000,"logPath":"x","deviceTypeIdentifier":"t"}]
+}}

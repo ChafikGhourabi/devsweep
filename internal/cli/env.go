@@ -12,14 +12,16 @@ import (
 	"github.com/ChafikGhourabi/devsweep/internal/config"
 	"github.com/ChafikGhourabi/devsweep/internal/execx"
 	"github.com/ChafikGhourabi/devsweep/internal/paths"
+	"github.com/ChafikGhourabi/devsweep/internal/providers"
 	"github.com/ChafikGhourabi/devsweep/internal/rules"
 )
 
 // Deps lets tests inject the environment; nil fields use the real ones.
 type Deps struct {
-	Env   *audit.Env
-	Rules []rules.Rule
-	Dirs  *paths.Dirs
+	Env       *audit.Env
+	Rules     []rules.Rule
+	Dirs      *paths.Dirs
+	Providers []audit.Provider // nil: built-in providers on a real run, none when Env is injected
 }
 
 // state is everything a command needs, resolved from deps and the real OS.
@@ -76,6 +78,12 @@ func (d Deps) resolve() (state, error) {
 			Home: st.Dirs.Home, GOOS: runtime.GOOS, Getenv: os.Getenv,
 			Runner: runner, Busy: busy.Checker{Runner: runner}, Now: time.Now(),
 		}
+	}
+	switch {
+	case d.Providers != nil:
+		st.Env.Providers = d.Providers
+	case d.Env == nil:
+		st.Env.Providers = providers.Builtin(cfg, st.Dirs)
 	}
 	if st.Env.Getenv == nil {
 		st.Env.Getenv = os.Getenv
