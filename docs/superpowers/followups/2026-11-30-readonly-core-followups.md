@@ -3,6 +3,14 @@
 From the final whole-branch review of `feat/readonly-core`. Carry the first
 list into the next plans' Global Constraints or first task.
 
+## Resolved by plan 2 (providers)
+
+- **Busy detection for providers** uses exact state/argv matches, not
+  substrings of a whole command line.
+- **Stable item IDs for provider items:** `<provider>/<suffix>` (UDID, runtime
+  identifier, AVD name, volume name, project path relative to home).
+- **Cloud folders** are skipped for project roots (stale-projects).
+
 ## Must fix before the clean/trash plan
 
 - **Path safety guard:** reject `/`, `$HOME`, ancestors of home and anything
@@ -23,6 +31,13 @@ list into the next plans' Global Constraints or first task.
   guard test on clean command + risk for built-ins.
 - **Config validation:** reject negative `trash_retention_days` / `stale_days`.
 - **Cancellation:** `size.Measure` should honour `ctx` (needed by the TUI and clean).
+- **Provider items (from plan 2):**
+  - Simulator scope-gate negative tests beyond `/tmp` (relative path, `..`,
+    path equal to the root, nested path) and an `IsAbs` guard.
+  - `simctl delete unavailable` also removes out-of-scope unavailable devices.
+  - An AVD directory symlink is accepted (`os.Stat`); use `os.Lstat`.
+  - Docker stopped containers should be only `exited`/`created`/`dead`.
+  - stale-projects `ReadDir` errors are not reported as unreadable.
 
 ## Later / polish
 
