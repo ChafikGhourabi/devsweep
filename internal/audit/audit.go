@@ -30,6 +30,7 @@ type Env struct {
 	Busy       BusyChecker
 	Now        time.Time
 	Ignore     []string
+	Providers  []Provider
 }
 
 // Item is one reclaimable thing.
@@ -69,6 +70,9 @@ type target struct {
 	name  string
 	paths []string
 	child bool
+
+	busy       bool // set by providers; rules are checked via BusyChecker
+	busyReason string
 }
 
 // Run audits rs. Sizes never double count: each path is owned by the most
@@ -148,6 +152,10 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 			}
 		}
 	}
+	provTargets, reported, provRules := collectProviders(ctx, env, addSkip)
+	targets = append(targets, provTargets...)
+	resolvedRules = append(resolvedRules, provRules...)
+
 	// Drop each_child children that another target owns outright.
 	kept := targets[:0]
 	for _, t := range targets {
@@ -171,7 +179,7 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 		it := Item{
 			ID: t.id, RuleID: t.rule.ID, Name: t.name, Category: t.rule.Category,
 			Risk: t.rule.Risk, Paths: t.paths, Clean: orEmpty(t.rule.Clean.Command), Notes: t.rule.Notes,
-			Unreadable: []string{},
+			Busy: t.busy, BusyReason: t.busyReason, Unreadable: []string{},
 		}
 		owner := ""
 		var files int64 // content check: an empty dir still has allocated blocks on ext4
@@ -222,6 +230,11 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 		}
 		ruleItems[t.rule.ID] = append(ruleItems[t.rule.ID], len(items))
 		ruleSpec[t.rule.ID] = t.rule
+		items = append(items, it)
+	}
+
+	for _, it := range reported {
+		ruleItems[it.RuleID] = append(ruleItems[it.RuleID], len(items))
 		items = append(items, it)
 	}
 
