@@ -38,6 +38,7 @@ list into the next plans' Global Constraints or first task.
   - An AVD directory symlink is accepted (`os.Stat`); use `os.Lstat`.
   - Docker stopped containers should be only `exited`/`created`/`dead`.
   - stale-projects `ReadDir` errors are not reported as unreadable.
+  - Android busy check fails open (a `ps` error marks no AVD busy); make provider busy checks fail closed too.
 
 ## Later / polish
 

@@ -35,15 +35,15 @@ Rules (YAML, in `internal/rules/builtin/`) cover places a path and a tool comman
 - `android`: Gradle caches and wrapper distributions, SDK system images
 - `package-caches`: npm, pnpm, yarn, pip, uv, Homebrew and similar caches
 - `editors`: editor and IDE caches
-- `ai-tools`: AI coding tool data (transcripts, caches)
-- `other`: everything else that regenerates
+- `ai-tools`: AI coding tool data: Claude Code session transcripts, claude-mem memory store, Claude desktop VM bundle
+- `other`: unrecognised tool caches under `~/.cache` (review before deleting)
 
-Providers (Go code, in `internal/providers/`) cover tools whose state needs a real query. Each one skips quietly when its tool is missing:
+Providers (Go code, in `internal/providers/`) cover tools whose state needs a real query. Each one is skipped (and listed as not applicable) when its tool is missing:
 
 - `xcode-simulators`: one item per Xcode simulator device, sized on disk, with `simctl delete` as the cleaner (macOS only)
 - `xcode-runtimes`: one item per installed simulator runtime (macOS only)
 - `android-avds`: one item per Android Virtual Device, with `avdmanager delete avd`
-- `docker`: image, build cache, stopped container and volume totals from `docker system df`; shows `not running` when the daemon is down
+- `docker`: build cache, untagged images, unused images and stopped containers as totals, plus one `backup` item per unused volume (from `docker system df -v`); shows `not running` when the daemon is down
 - `stale-projects`: build folders (`node_modules`, `.next`, `target`, ...) in project directories untouched for `stale_days` (set `project_roots` and `stale_days` in `config.yaml`)
 
 ## Commands
@@ -74,10 +74,10 @@ package-caches
   safe  uv cache       ~1.1 GB   5d   uv cache prune
 
 projects
-  RISK    NAME                                           SIZE      AGE  HOW
-  review  Stale project ~/code/old-app (node_modules, .next)  ~1.8 GB   9mo  delete
+  RISK    NAME                                                SIZE      AGE  HOW
+  review  Stale project ~/code/old-app (node_modules, .next)  ~1.8 GB  9mo  delete
 
-safe ~5.3 GB · review ~7.9 GB · backup ~0 B · backup ~0 B (backup items move to trash; they free space only when purged)
+safe ~5.3 GB · review ~7.9 GB · backup ~0 B (backup items move to trash; they free space only when purged)
 
 not running: docker
 ```
