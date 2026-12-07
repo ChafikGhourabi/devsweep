@@ -1,0 +1,18 @@
+{"Images":[
+{"Repository":"example/app","Tag":"latest","ID":"sha256:aaaa","Size":"1.2GB","SharedSize":"0B","UniqueSize":"1.2GB","Containers":"0"},
+{"Repository":"example/web","Tag":"1.0","ID":"sha256:bbbb","Size":"300MB","SharedSize":"0B","UniqueSize":"300MB","Containers":"0"},
+{"Repository":"example/base","Tag":"1","ID":"sha256:cccc","Size":"500MB","SharedSize":"0B","UniqueSize":"500MB","Containers":"1"},
+{"Repository":"<none>","Tag":"<none>","ID":"sha256:dddd","Size":"100MB","SharedSize":"0B","UniqueSize":"100MB","Containers":"0"},
+{"Repository":"<none>","Tag":"<none>","ID":"sha256:eeee","Size":"50MB","SharedSize":"0B","UniqueSize":"50MB","Containers":"0"}
+],
+"Containers":[
+{"Names":"demo-one","Image":"example/app:latest","State":"exited","Size":"1.5kB (virtual 110MB)"},
+{"Names":"demo-two","Image":"example/web:1.0","State":"created","Size":"2kB"},
+{"Names":"demo-run","Image":"example/base:1","State":"running","Size":"5kB"}
+],
+"Volumes":[
+{"Name":"demo_db_data","Links":"0","Size":"100MB","Driver":"local"},
+{"Name":"a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90","Links":"0","Size":"20MB","Driver":"local"},
+{"Name":"demo_used","Links":"1","Size":"1GB","Driver":"local"}
+],
+"BuildCache":[]}

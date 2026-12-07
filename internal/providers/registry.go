@@ -7,6 +7,7 @@ import (
 	"github.com/ChafikGhourabi/devsweep/internal/config"
 	"github.com/ChafikGhourabi/devsweep/internal/paths"
 	"github.com/ChafikGhourabi/devsweep/internal/providers/android"
+	"github.com/ChafikGhourabi/devsweep/internal/providers/docker"
 	"github.com/ChafikGhourabi/devsweep/internal/providers/xcode"
 )
 
@@ -18,5 +19,6 @@ func Builtin(cfg config.Config, dirs paths.Dirs) []audit.Provider {
 		xcode.NewSimulators(),
 		xcode.NewRuntimes(),
 		android.NewAVDs(),
+		docker.New(),
 	}
 }

@@ -14,7 +14,7 @@ func TestBuiltinRegistersProviders(t *testing.T) {
 	for _, p := range got {
 		ids = append(ids, p.Info().ID)
 	}
-	if strings.Join(ids, ",") != "xcode-simulators,xcode-runtimes,android-avds" {
+	if strings.Join(ids, ",") != "xcode-simulators,xcode-runtimes,android-avds,docker" {
 		t.Fatalf("got %v", ids)
 	}
 }
