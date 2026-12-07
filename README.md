@@ -38,10 +38,10 @@ Rules (YAML, in `internal/rules/builtin/`) cover places a path and a tool comman
 - `ai-tools`: AI coding tool data: Claude Code session transcripts, claude-mem memory store, Claude desktop VM bundle
 - `other`: unrecognised tool caches under `~/.cache` (review before deleting)
 
-Providers (Go code, in `internal/providers/`) cover tools whose state needs a real query. Each one is skipped (and counted as not applicable) when its tool is missing:
+Providers (Go code, in `internal/providers/`) cover tools whose state needs a real query. Each one is skipped (and counted as not applicable) when its tool or folder is missing, or when the tool isn't usable (for example Docker not running, or a remote Docker host):
 
 - `xcode-simulators`: one item per Xcode simulator device, sized on disk, with `simctl delete` as the cleaner (macOS only)
-- `xcode-runtimes`: one item per installed simulator runtime (macOS only)
+- `xcode-runtimes`: one item per installed, deletable simulator runtime, with the size Xcode reports (macOS only)
 - `android-avds`: one item per Android Virtual Device, with `avdmanager delete avd`
 - `docker`: build cache, untagged images, unused images and stopped containers as totals, plus one `backup` item per unused volume (from `docker system df -v`); shows `not running` when the daemon is down
 - `stale-projects`: build folders (`node_modules`, `.next`, `target`, ...) in project directories untouched for `stale_days` (set `project_roots` and `stale_days` in `config.yaml`)

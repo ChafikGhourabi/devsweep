@@ -10,6 +10,13 @@ list into the next plans' Global Constraints or first task.
 - **Stable item IDs for provider items:** `<provider>/<suffix>` (UDID, runtime
   identifier, AVD name, volume name, project path relative to home).
 - **Cloud folders** are skipped for project roots (stale-projects).
+- **Symlinked project roots** are resolved before the cloud check.
+- **Home is never a project** (nor any ancestor of it).
+- **Docker is local-only:** remote `DOCKER_HOST` or context endpoints are skipped.
+- **The engine rejects unsafe provider paths** (empty, relative, `/`, home, ancestors of home).
+- **No Command Line Tools dialog from audit:** xcrun and git are not run on
+  macOS until `xcode-select -p` succeeds.
+- **Rule/provider ID collisions** are skipped (`conflicts with provider <id>`).
 
 ## Must fix before the clean/trash plan
 
@@ -39,9 +46,25 @@ list into the next plans' Global Constraints or first task.
   - Docker stopped containers should be only `exited`/`created`/`dead`.
   - stale-projects `ReadDir` errors are not reported as unreadable.
   - Android busy check fails open (a `ps` error marks no AVD busy); make provider busy checks fail closed too.
+  - Staleness is decided by git commit date alone: use max(commit time, mtime
+    of `.git/index` or `HEAD`, newest file mtime outside artifacts). Decide
+    with the owner.
+  - Scope checks are lexical. Clean must re-run Collect and re-check after
+    symlink resolution, and never trust stored audit JSON.
+  - Items with no paths and no clean command (Docker volumes) must not count as "deleted".
+  - `Item.Paths` keeps paths owned by another target. Clean must use the measured set only.
+  - Simulators in Booting / Shutting Down are not marked busy.
+  - Symlinked marker or artifact files in stale-projects.
+  - Validate `Candidate.Risk`; guard against nil providers.
+  - The stale walk can cross filesystems (no `st_dev` check).
+  - The `audit` HOW column shows "delete" for Docker volumes (no paths, empty
+    clean); show "export to trash".
 
 ## Later / polish
 
+- Providers run sequentially with no overall deadline (worst case about 50 s).
+- `--category` still runs every provider.
+- No test of real-run `resolve()` precedence.
 - `inspect` re-runs the full audit (~14 s); resolve only matching rules.
 - `scan` ignores `Deps` (not injectable) and config `ignore`.
 - Symlinked rule roots are counted as the link only.
