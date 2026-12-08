@@ -104,6 +104,11 @@ package.
   the symlink-resolved path (when it resolves), each against home and the
   cloud folders in both forms. A path fails if either form fails. This
   handles `/var` vs `/private/var` and a link that points into cloud storage.
+- *(Builder's call.)* "Both forms" applies to home as well: home is compared
+  as written and symlink-resolved (for example `/home` → `/var/home` on some
+  Linux systems), so every combination of path form and home form is
+  checked. A home or cloud folder that does not resolve (missing) is compared
+  in its cleaned form only. Tests cover all four path/home combinations.
 - `audit`'s `safeProviderPath` is replaced by `CheckTarget`.
 - Where it runs: every path `rules.Resolve` returns (static, glob match,
   command output), every each_child parent, and every provider candidate path.
@@ -176,6 +181,12 @@ package.
   the age check, so totals depend on target order.
 - Requirement: the age decision is made before a target claims anything,
   and the same inputs in any target order give the same items and totals.
+- *(Builder's call.)* `min_age_days` is a filter on its own rule only. An
+  age-dropped child is treated as if its rule never proposed it: it is
+  removed from the target list before ownership and exclusions are computed,
+  so a target whose path contains it measures it normally. Deleting that
+  parent would delete the child too, so counting the child's bytes there is
+  the true size.
   How the age is computed first is the builder's call; the result is
   covered by a test that swaps target order.
 
@@ -185,6 +196,11 @@ package.
   directories once it is done, and `Measure` returns `ctx.Err()`. `audit`
   and `scan` pass their context through.
 - The CLI's root command uses a context cancelled by Ctrl-C (SIGINT/SIGTERM).
+- *(Builder's call.)* A cancelled run prints no report, not even a partial
+  one, and exits 130. `audit.Run` returns an error when its context is
+  cancelled, instead of recording the cut-short paths as unreadable. A
+  half-measured report would otherwise look complete, with 0-byte items, and
+  plan 3b's `clean` must never act on one. `scan` behaves the same way.
 
 ### 7. Rule files (`internal/rules`)
 
