@@ -123,3 +123,40 @@ func TestExpandStrict(t *testing.T) {
 		t.Fatalf("home must not be re-expanded: %q %v", got, err)
 	}
 }
+
+func TestCheckTargetPartialResolution(t *testing.T) {
+	home := t.TempDir()
+	mustMkdir(t, filepath.Join(home, "Library", "CloudStorage", "X"))
+	mustSymlink(t, filepath.Join(home, "Library", "CloudStorage", "X"), filepath.Join(home, "to-cloud"))
+	for p, want := range map[string]string{
+		filepath.Join(home, "to-cloud", "missing", "leaf"): "in cloud storage",
+	} {
+		if err := CheckTarget(p, home); err == nil || err.Error() != want {
+			t.Errorf("CheckTarget(%q) = %v, want %q", p, err, want)
+		}
+	}
+}
+
+func TestCheckTargetInvalidHome(t *testing.T) {
+	for _, home := range []string{"", "rel/home"} {
+		if err := CheckTarget("/tmp/x", home); err == nil || err.Error() != "invalid home" {
+			t.Errorf("home %q: %v", home, err)
+		}
+	}
+}
+
+func TestExpandMalformed(t *testing.T) {
+	get := env(map[string]string{"HOME": "/h"})
+	for _, p := range []string{"${}/tmp", "${HOME/tmp", "$/x", "/x$"} {
+		if got, err := Expand(p, "/h", get); err == nil {
+			t.Errorf("%q: want error, got %q", p, got)
+		}
+	}
+}
+
+func TestExpandEmptyValue(t *testing.T) {
+	get := env(map[string]string{"E": ""})
+	if _, err := Expand("$E/x", "/h", get); err == nil || err.Error() != "unset variable $E" {
+		t.Fatal(err)
+	}
+}
