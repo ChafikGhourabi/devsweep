@@ -3,11 +3,10 @@ package audit
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
+	"github.com/ChafikGhourabi/devsweep/internal/paths"
 	"github.com/ChafikGhourabi/devsweep/internal/rules"
 )
 
@@ -60,25 +59,6 @@ func skipReason(err error) string {
 	return "error: " + err.Error()
 }
 
-// safeProviderPath rejects paths a provider must never ask us to measure (and
-// that a future clean must never touch): empty, relative, the filesystem root,
-// the home directory, or any ancestor of home.
-func safeProviderPath(path, home string) bool {
-	if path == "" || !filepath.IsAbs(path) {
-		return false
-	}
-	path = filepath.Clean(path)
-	if path == string(filepath.Separator) {
-		return false
-	}
-	if home = filepath.Clean(home); home != "." {
-		if path == home || strings.HasPrefix(home, path+string(filepath.Separator)) {
-			return false
-		}
-	}
-	return true
-}
-
 // collectProviders runs every applicable provider in order. It returns the
 // path targets to measure, the already-sized reported items, and a synthetic
 // rule per provider that collected without error (for the "empty" check).
@@ -113,7 +93,11 @@ func collectProviders(ctx context.Context, env Env, addSkip func(rules.Rule, str
 			}
 			var ps []string
 			for _, path := range c.Paths {
-				if safeProviderPath(path, env.Home) && !ignored(path, env.Ignore) {
+				if err := paths.CheckTarget(path, env.Home); err != nil {
+					addSkip(r, "unsafe path: "+path+" ("+err.Error()+")")
+					continue
+				}
+				if !ignored(path, env.Ignore) {
 					ps = append(ps, path)
 				}
 			}

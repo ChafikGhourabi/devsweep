@@ -3,6 +3,7 @@
 package providers
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/ChafikGhourabi/devsweep/internal/audit"
@@ -16,10 +17,16 @@ import (
 
 // Builtin returns every built-in provider. Later tasks append new providers
 // to the returned slice here, one line each.
-func Builtin(cfg config.Config, dirs paths.Dirs) []audit.Provider {
-	var roots []string
+// The strings are warnings about config entries that were skipped.
+func Builtin(cfg config.Config, dirs paths.Dirs) ([]audit.Provider, []string) {
+	var roots, warns []string
 	for _, r := range cfg.ProjectRoots {
-		roots = append(roots, paths.Expand(r, dirs.Home, os.Getenv))
+		p, err := paths.Expand(r, dirs.Home, os.Getenv)
+		if err != nil {
+			warns = append(warns, fmt.Sprintf("project_roots entry %q skipped: %v", r, err))
+			continue
+		}
+		roots = append(roots, p)
 	}
 	return []audit.Provider{
 		xcode.NewSimulators(),
@@ -27,5 +34,5 @@ func Builtin(cfg config.Config, dirs paths.Dirs) []audit.Provider {
 		android.NewAVDs(),
 		docker.New(),
 		projects.NewStale(roots, cfg.StaleDays),
-	}
+	}, warns
 }

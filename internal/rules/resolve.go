@@ -34,7 +34,10 @@ func Resolve(ctx context.Context, r Rule, run execx.Runner, goos, home string, g
 		if spec.Path == "" {
 			continue
 		}
-		pat := paths.Expand(spec.Path, home, getenv)
+		pat, err := paths.Expand(spec.Path, home, getenv)
+		if err != nil {
+			continue
+		}
 		if !filepath.IsAbs(pat) {
 			continue
 		}

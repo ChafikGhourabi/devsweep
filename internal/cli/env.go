@@ -33,6 +33,8 @@ type state struct {
 	Builtin  int
 	User     int
 	Warnings []rules.LoadWarning
+	// ConfigWarnings are config entries that were skipped.
+	ConfigWarnings []string
 }
 
 func (d Deps) dirs() (paths.Dirs, error) {
@@ -83,13 +85,17 @@ func (d Deps) resolve() (state, error) {
 	case d.Providers != nil:
 		st.Env.Providers = d.Providers
 	case d.Env == nil:
-		st.Env.Providers = providers.Builtin(cfg, st.Dirs)
+		st.Env.Providers, st.ConfigWarnings = providers.Builtin(cfg, st.Dirs)
 	}
 	if st.Env.Getenv == nil {
 		st.Env.Getenv = os.Getenv
 	}
 	for _, ig := range cfg.Ignore {
-		st.Env.Ignore = append(st.Env.Ignore, paths.Expand(ig, st.Env.Home, st.Env.Getenv))
+		p, err := paths.Expand(ig, st.Env.Home, st.Env.Getenv)
+		if err != nil {
+			return st, fmt.Errorf("config: ignore entry %q: %w", ig, err)
+		}
+		st.Env.Ignore = append(st.Env.Ignore, p)
 	}
 	return st, nil
 }

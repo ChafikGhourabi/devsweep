@@ -216,6 +216,21 @@ func TestProviderUnsafePathsDropped(t *testing.T) {
 			t.Errorf("unsafe candidate %s present", name)
 		}
 	}
+	reasons := map[string]bool{}
+	for _, sk := range rep.Skipped {
+		reasons[sk.Reason] = true
+	}
+	for _, want := range []string{
+		"unsafe path:  (empty path)",
+		"unsafe path: rel/dir (relative path)",
+		"unsafe path: / (filesystem root)",
+		"unsafe path: " + home + " (home folder)",
+		"unsafe path: " + filepath.Dir(home) + " (contains the home folder)",
+	} {
+		if !reasons[want] {
+			t.Errorf("missing skip reason %q in %+v", want, rep.Skipped)
+		}
+	}
 	m, found := byID(rep, "fake/mixed")
 	if !found || len(m.Paths) != 1 || m.Paths[0] != ok {
 		t.Fatalf("mixed %+v", m)

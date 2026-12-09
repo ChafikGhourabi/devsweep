@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ChafikGhourabi/devsweep/internal/audit"
+	"github.com/ChafikGhourabi/devsweep/internal/paths"
 	"github.com/ChafikGhourabi/devsweep/internal/rules"
 )
 
@@ -80,14 +81,6 @@ func resolveSymlinks(p string) string {
 	return filepath.Clean(p)
 }
 
-// cloudDirs are the cloud-storage folders under home, symlinks resolved.
-func cloudDirs(home string) []string {
-	return []string{
-		resolveSymlinks(filepath.Join(home, "Library", "CloudStorage")),
-		resolveSymlinks(filepath.Join(home, "Library", "Mobile Documents")),
-	}
-}
-
 // resolveRoots returns the resolved home and the existing, de-duplicated,
 // symlink-resolved roots (outermost kept). A root that cannot be resolved is
 // dropped, and the cloud check runs on the resolved path, so a symlink into
@@ -100,7 +93,7 @@ func (s stale) resolveRoots(home string) (string, []string) {
 			cands = append(cands, filepath.Join(home, d))
 		}
 	}
-	cloud := cloudDirs(home)
+	cloud := paths.CloudDirs(home)
 	var existing []string
 	for _, r := range cands {
 		r, err := filepath.EvalSymlinks(r)
@@ -250,7 +243,7 @@ func (s stale) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, e
 		now = time.Now()
 	}
 	threshold := now.Add(-time.Duration(s.days) * 24 * time.Hour)
-	w := &walker{home: home, found: map[string]project{}, skipPaths: cloudDirs(home)}
+	w := &walker{home: home, found: map[string]project{}, skipPaths: paths.CloudDirs(home)}
 	// Checked once per Collect: on macOS the git shim pops an install dialog
 	// when the Command Line Tools are missing.
 	useGit := audit.DevToolsAvailable(ctx, env)

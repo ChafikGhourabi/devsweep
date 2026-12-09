@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ChafikGhourabi/devsweep/internal/execx"
+	"github.com/ChafikGhourabi/devsweep/internal/paths"
 	"github.com/ChafikGhourabi/devsweep/internal/rules"
 	"github.com/ChafikGhourabi/devsweep/internal/size"
 )
@@ -174,10 +175,7 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 	}
 	targets = kept
 
-	skip := []string{
-		filepath.Join(env.Home, "Library", "CloudStorage"),
-		filepath.Join(env.Home, "Library", "Mobile Documents"),
-	}
+	skip := paths.CloudDirs(env.Home)
 	seen := size.NewInodeSet()
 	measuredBy := map[string]string{}
 	var items []Item

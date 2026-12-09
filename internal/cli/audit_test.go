@@ -388,3 +388,19 @@ func TestDoctorListsProviders(t *testing.T) {
 		}
 	}
 }
+
+func TestIgnoreUnsetVariableIsError(t *testing.T) {
+	deps, _ := fixture(t)
+	if err := os.MkdirAll(deps.Dirs.Config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "ignore:\n  - \"$NOPE/x\"\n"
+	if err := os.WriteFile(filepath.Join(deps.Dirs.Config, "config.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := run(t, deps, "audit")
+	want := `config: ignore entry "$NOPE/x": unset variable $NOPE`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}

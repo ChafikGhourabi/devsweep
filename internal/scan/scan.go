@@ -35,14 +35,6 @@ type Report struct {
 	Unreadable []string     `json:"unreadable"`
 }
 
-// DefaultSkip returns the cloud-storage folders that are never walked.
-func DefaultSkip(home string) []string {
-	return []string{
-		filepath.Join(home, "Library", "CloudStorage"),
-		filepath.Join(home, "Library", "Mobile Documents"),
-	}
-}
-
 // Run walks Root once, then keeps the Limit largest children of Root and,
 // recursively, of each kept directory until Depth. Top is depth-first,
 // largest first.

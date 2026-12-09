@@ -40,7 +40,7 @@ func newScanCmd(out io.Writer) *cobra.Command {
 			}
 			rep, err := scan.Run(cmd.Context(), scan.Options{
 				Root: root, Depth: depth, Limit: limit,
-				Skip:   scan.DefaultSkip(dirs.Home),
+				Skip:   paths.CloudDirs(dirs.Home),
 				Runner: execx.OSRunner{Timeout: 10 * time.Second},
 				GOOS:   runtime.GOOS,
 			})
