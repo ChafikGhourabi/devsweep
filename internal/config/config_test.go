@@ -54,3 +54,62 @@ func TestLoadReadsExisting(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 }
+
+func writeCfg(t *testing.T, content string) paths.Dirs {
+	t.Helper()
+	d := dirs(t)
+	if err := os.MkdirAll(d.Config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d.Config, "config.yaml"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestLoadRejectsUnknownKey(t *testing.T) {
+	for name, content := range map[string]string{
+		"plain":     "ignored: [x]\n",
+		"anchored":  "base: &b {ignored: [x]}\nproject_roots: []\n",
+		"merge":     "x: &b {ignored: [x]}\n<<: *b\n",
+		"mergeonly": "<<: {ignored: [x]}\n",
+	} {
+		_, err := Load(writeCfg(t, content))
+		if err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Fatalf("%s: err = %v", name, err)
+		}
+	}
+	_, err := Load(writeCfg(t, "ignored: [x]\n"))
+	if err == nil || !strings.Contains(err.Error(), "field ignored not found") {
+		t.Fatal(err)
+	}
+}
+
+func TestLoadRejectsNegative(t *testing.T) {
+	for _, key := range []string{"stale_days: -1", "trash_retention_days: -5"} {
+		_, err := Load(writeCfg(t, key+"\n"))
+		want := strings.Split(key, ":")[0] + " must not be negative"
+		if err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Fatalf("%s: err = %v", key, err)
+		}
+	}
+}
+
+func TestLoadEmptyFile(t *testing.T) {
+	for _, content := range []string{"", "# comment\n"} {
+		c, err := Load(writeCfg(t, content))
+		if err != nil {
+			t.Fatalf("%q: %v", content, err)
+		}
+		if c.TrashRetentionDays != 30 || c.StaleDays != 90 {
+			t.Fatalf("%q: %+v", content, c)
+		}
+	}
+}
+
+func TestLoadAliasToKnownKey(t *testing.T) {
+	c, err := Load(writeCfg(t, "ignore: &a [x]\nproject_roots: *a\n"))
+	if err != nil || len(c.ProjectRoots) != 1 {
+		t.Fatalf("%+v %v", c, err)
+	}
+}

@@ -2,7 +2,10 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -55,8 +58,17 @@ func Load(d paths.Dirs) (Config, error) {
 		return Config{}, fmt.Errorf("read config: %w", err)
 	}
 	var c Config
-	if err := yaml.Unmarshal(b, &c); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	// io.EOF means an empty or comment-only document: keep the defaults.
+	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
 		return Config{}, fmt.Errorf("parse %s: %w", file, err)
+	}
+	if c.TrashRetentionDays < 0 {
+		return Config{}, fmt.Errorf("%s: trash_retention_days must not be negative", file)
+	}
+	if c.StaleDays < 0 {
+		return Config{}, fmt.Errorf("%s: stale_days must not be negative", file)
 	}
 	if c.TrashRetentionDays == 0 {
 		c.TrashRetentionDays = 30
