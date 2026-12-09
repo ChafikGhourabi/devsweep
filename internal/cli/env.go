@@ -102,6 +102,6 @@ func (d Deps) resolve() (state, error) {
 
 func warnSkipped(w io.Writer, ws []rules.LoadWarning) {
 	for _, x := range ws {
-		fmt.Fprintf(w, "warning: skipped invalid rule file %s: %s\n", x.File, x.Err)
+		fmt.Fprintf(w, "warning: %s: %s\n", x.File, x.Err)
 	}
 }

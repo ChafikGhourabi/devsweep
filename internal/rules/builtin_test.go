@@ -99,3 +99,19 @@ func TestBuiltinFakeHome(t *testing.T) {
 		t.Fatalf("items = %v, want %v", got, want)
 	}
 }
+
+func TestBuiltinCleanCommands(t *testing.T) {
+	rs, err := rules.LoadBuiltin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed := []string{"uv", "pip3", "npm", "pnpm", "yarn", "bun", "brew", "go", "pod", "conda"}
+	for _, r := range rs {
+		if len(r.Clean.Command) == 0 {
+			continue
+		}
+		if !slices.Contains(allowed, r.Clean.Command[0]) {
+			t.Errorf("rule %q: clean command %q is not on the allowlist", r.ID, r.Clean.Command[0])
+		}
+	}
+}

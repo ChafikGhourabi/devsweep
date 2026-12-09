@@ -239,3 +239,109 @@ func TestValidateEachChild(t *testing.T) {
 		}
 	}
 }
+
+func TestParseUnknownFields(t *testing.T) {
+	data := []byte(`- id: a
+  name: A
+  category: c
+  risk: safe
+  each_childs: true
+  paths: [/tmp/x]
+- id: b
+  name: B
+  category: c
+  risk: safe
+  paths: ["/tmp/y", {path: /tmp/z, os_typo: [linux]}]
+- id: c
+  name: C
+  category: c
+  risk: safe
+  paths: [/tmp/w]
+  clean: {commnd: [x]}
+  busy: {process: [x]}
+- id: d
+  name: D
+  category: c
+  risk: safe
+  paths: [/tmp/v]
+`)
+	rs, bad, err := parse(data)
+	if err != nil || len(rs) != 1 || rs[0].ID != "d" {
+		t.Fatalf("rs=%v err=%v", rs, err)
+	}
+	want := []string{
+		`rule "a": unknown field "each_childs" (line 5)`,
+		`rule "b": unknown field "os_typo" (line 11)`,
+		`rule "c": unknown field "commnd" (line 17)`,
+	}
+	if len(bad) != 3 {
+		t.Fatalf("bad=%v", bad)
+	}
+	for i, w := range want {
+		if bad[i].Error() != w {
+			t.Errorf("bad[%d] = %q, want %q", i, bad[i], w)
+		}
+	}
+}
+
+func TestParseSingleMappingUnknownField(t *testing.T) {
+	rs, bad, err := parse([]byte("id: a\nname: A\ntypo: 1\n"))
+	if err != nil || len(rs) != 0 || len(bad) != 1 {
+		t.Fatalf("rs=%v bad=%v err=%v", rs, bad, err)
+	}
+}
+
+func TestParseRuleWithoutID(t *testing.T) {
+	data := []byte("- id: a\n  name: A\n  category: c\n  risk: safe\n  paths: [/tmp/x]\n- name: B\n  typo: 1\n")
+	rs, bad, err := parse(data)
+	if err != nil || len(rs) != 1 || len(bad) != 1 {
+		t.Fatalf("rs=%v bad=%v err=%v", rs, bad, err)
+	}
+	if !strings.HasPrefix(bad[0].Error(), "rule #2: unknown field") {
+		t.Errorf("bad[0] = %q", bad[0])
+	}
+}
+
+func TestParseFileLevelErrors(t *testing.T) {
+	if _, _, err := parse([]byte("junk: [")); err == nil {
+		t.Error("syntax error should be file-level")
+	}
+	if _, _, err := parse([]byte("just a string")); err == nil {
+		t.Error("scalar top level should be file-level")
+	}
+}
+
+func TestLoadDirDuplicateIDs(t *testing.T) {
+	dir := t.TempDir()
+	r := "id: dup\nname: D\ncategory: c\nrisk: safe\npaths: [/tmp/x]\n"
+	for _, n := range []string{"a.yaml", "b.yaml"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(r), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rs, ws, err := LoadDir(dir)
+	if err != nil || len(rs) != 1 || len(ws) != 1 {
+		t.Fatalf("rs=%v ws=%v err=%v", rs, ws, err)
+	}
+	if filepath.Base(rs[0].Source) != "b.yaml" || filepath.Base(ws[0].File) != "a.yaml" {
+		t.Fatalf("rs=%+v ws=%+v", rs, ws)
+	}
+	if want := `rule "dup": replaced by duplicate in ` + filepath.Join(dir, "b.yaml"); ws[0].Err != want {
+		t.Errorf("Err = %q, want %q", ws[0].Err, want)
+	}
+}
+
+func TestLoadDirDuplicateIDsSameFile(t *testing.T) {
+	dir := t.TempDir()
+	r := "- id: dup\n  name: First\n  category: c\n  risk: safe\n  paths: [/tmp/x]\n- id: dup\n  name: Second\n  category: c\n  risk: safe\n  paths: [/tmp/y]\n"
+	if err := os.WriteFile(filepath.Join(dir, "a.yaml"), []byte(r), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rs, ws, err := LoadDir(dir)
+	if err != nil || len(rs) != 1 || len(ws) != 1 {
+		t.Fatalf("rs=%v ws=%v err=%v", rs, ws, err)
+	}
+	if rs[0].Name != "Second" || filepath.Base(ws[0].File) != "a.yaml" {
+		t.Fatalf("rs=%+v ws=%+v", rs, ws)
+	}
+}

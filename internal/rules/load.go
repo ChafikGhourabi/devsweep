@@ -21,27 +21,53 @@ type LoadWarning struct {
 }
 
 // parse decodes a file holding either one rule mapping or a list of rules.
-func parse(data []byte) ([]Rule, error) {
+// err is file-level (syntax error, unusable top level). Each rule is checked
+// and decoded on its own; failures go into bad.
+func parse(data []byte) (rs []Rule, bad []error, err error) {
 	var root yaml.Node
 	if err := yaml.Unmarshal(data, &root); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if root.Kind == 0 || len(root.Content) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	doc := root.Content[0]
+	var nodes []*yaml.Node
 	switch doc.Kind {
 	case yaml.SequenceNode:
-		var rs []Rule
-		return rs, doc.Decode(&rs)
+		nodes = doc.Content
 	case yaml.MappingNode:
-		var r Rule
-		if err := doc.Decode(&r); err != nil {
-			return nil, err
-		}
-		return []Rule{r}, nil
+		nodes = []*yaml.Node{doc}
+	default:
+		return nil, nil, fmt.Errorf("expected a rule or a list of rules")
 	}
-	return nil, fmt.Errorf("expected a rule or a list of rules")
+	for i, n := range nodes {
+		var r Rule
+		var rerr error
+		if n.Kind != yaml.MappingNode {
+			rerr = fmt.Errorf("expected a rule mapping")
+		} else if rerr = checkFields(n); rerr == nil {
+			rerr = n.Decode(&r)
+		}
+		if rerr != nil {
+			bad = append(bad, fmt.Errorf("%s: %w", ruleLabel(n, i), rerr))
+			continue
+		}
+		rs = append(rs, r)
+	}
+	return rs, bad, nil
+}
+
+// ruleLabel names a rule by its id, or by 1-based position when it has none.
+func ruleLabel(n *yaml.Node, i int) string {
+	if n.Kind == yaml.MappingNode {
+		for j := 0; j+1 < len(n.Content); j += 2 {
+			if n.Content[j].Value == "id" && n.Content[j+1].Kind == yaml.ScalarNode && n.Content[j+1].Value != "" {
+				return fmt.Sprintf("rule %q", n.Content[j+1].Value)
+			}
+		}
+	}
+	return fmt.Sprintf("rule #%d", i+1)
 }
 
 // LoadBuiltin loads the embedded rules.
@@ -56,9 +82,12 @@ func LoadBuiltin() ([]Rule, error) {
 		if err != nil {
 			return nil, err
 		}
-		rs, err := parse(data)
+		rs, bad, err := parse(data)
 		if err != nil {
 			return nil, fmt.Errorf("builtin/%s: %w", e.Name(), err)
+		}
+		if len(bad) > 0 {
+			return nil, fmt.Errorf("builtin/%s: %w", e.Name(), bad[0])
 		}
 		for _, r := range rs {
 			if err := r.Validate(); err != nil {
@@ -83,6 +112,7 @@ func LoadDir(dir string) ([]Rule, []LoadWarning, error) {
 	}
 	var out []Rule
 	var warns []LoadWarning
+	idx := map[string]int{} // rule id -> index in out
 	for _, e := range entries {
 		ext := strings.ToLower(filepath.Ext(e.Name()))
 		if e.IsDir() || (ext != ".yaml" && ext != ".yml") {
@@ -94,10 +124,13 @@ func LoadDir(dir string) ([]Rule, []LoadWarning, error) {
 			warns = append(warns, LoadWarning{File: file, Err: err.Error()})
 			continue
 		}
-		rs, err := parse(data)
+		rs, bad, err := parse(data)
 		if err != nil {
 			warns = append(warns, LoadWarning{File: file, Err: err.Error()})
 			continue
+		}
+		for _, b := range bad {
+			warns = append(warns, LoadWarning{File: file, Err: b.Error()})
 		}
 		for _, r := range rs {
 			if err := r.Validate(); err != nil {
@@ -105,6 +138,12 @@ func LoadDir(dir string) ([]Rule, []LoadWarning, error) {
 				continue
 			}
 			r.Source = file
+			if j, ok := idx[r.ID]; ok {
+				warns = append(warns, LoadWarning{File: out[j].Source, Err: fmt.Sprintf("rule %q: replaced by duplicate in %s", r.ID, file)})
+				out[j] = r
+				continue
+			}
+			idx[r.ID] = len(out)
 			out = append(out, r)
 		}
 	}

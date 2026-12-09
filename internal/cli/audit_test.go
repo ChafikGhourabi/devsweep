@@ -269,11 +269,11 @@ func TestDoctorInvalidUserRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "skipped") || !strings.Contains(out, "bad.yaml") || !strings.Contains(out, "Full Disk Access: not required") {
+	if !strings.Contains(out, "warning: ") || !strings.Contains(out, "bad.yaml") || !strings.Contains(out, "Full Disk Access: not required") {
 		t.Errorf("%s", out)
 	}
 	_, errOut, err := run(t, deps, "audit")
-	if err != nil || !strings.Contains(errOut, "warning: skipped invalid rule file") {
+	if err != nil || !strings.Contains(errOut, "warning: ") {
 		t.Errorf("%v %q", err, errOut)
 	}
 }
