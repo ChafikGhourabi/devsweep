@@ -34,9 +34,18 @@ var (
 	busyKeys  = yamlKeys(reflect.TypeOf(BusySpec{}))
 )
 
+// deref follows YAML aliases, which Decode follows too.
+func deref(n *yaml.Node) *yaml.Node {
+	for n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	return n
+}
+
 // checkMapping returns the first key of mapping n that is not in known.
 // A nested mapping is checked by nested when its key is reached.
 func checkMapping(n *yaml.Node, known map[string]bool, nested func(key string, v *yaml.Node) error) error {
+	n = deref(n)
 	if n.Kind != yaml.MappingNode {
 		return nil
 	}
@@ -60,6 +69,7 @@ func checkFields(n *yaml.Node) error {
 	return checkMapping(n, ruleKeys, func(key string, v *yaml.Node) error {
 		switch key {
 		case "paths":
+			v = deref(v)
 			if v.Kind != yaml.SequenceNode {
 				return nil
 			}

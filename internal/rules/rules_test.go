@@ -345,3 +345,59 @@ func TestLoadDirDuplicateIDsSameFile(t *testing.T) {
 		t.Fatalf("rs=%+v ws=%+v", rs, ws)
 	}
 }
+
+func TestParseAliasUnknownField(t *testing.T) {
+	data := []byte(`- id: a
+  name: A
+  category: c
+  risk: safe
+  paths: [/tmp/x]
+  clean: &c {command: [true], bogus: 1}
+- id: b
+  name: B
+  category: c
+  risk: safe
+  paths: [/tmp/y]
+  clean: *c
+- id: d
+  name: D
+  category: c
+  risk: safe
+  paths: &p [{path: /tmp/z, bogus2: 1}]
+- id: e
+  name: E
+  category: c
+  risk: safe
+  paths: *p
+`)
+	rs, bad, err := parse(data)
+	if err != nil || len(rs) != 0 {
+		t.Fatalf("rs=%v err=%v", rs, err)
+	}
+	want := []string{
+		`rule "a": unknown field "bogus" (line 6)`,
+		`rule "b": unknown field "bogus" (line 6)`,
+		`rule "d": unknown field "bogus2" (line 17)`,
+		`rule "e": unknown field "bogus2" (line 17)`,
+	}
+	if len(bad) != len(want) {
+		t.Fatalf("bad=%v", bad)
+	}
+	for i, w := range want {
+		if bad[i].Error() != w {
+			t.Errorf("bad[%d] = %q, want %q", i, bad[i], w)
+		}
+	}
+}
+
+func TestLoadDirKeepsValidSiblings(t *testing.T) {
+	dir := t.TempDir()
+	data := "- id: ok\n  name: OK\n  category: c\n  risk: safe\n  paths: [/tmp/x]\n- id: typo\n  name: T\n  category: c\n  risk: safe\n  paths: [/tmp/y]\n  each_childs: true\n"
+	if err := os.WriteFile(filepath.Join(dir, "a.yaml"), []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rs, ws, err := LoadDir(dir)
+	if err != nil || len(rs) != 1 || rs[0].ID != "ok" || len(ws) != 1 {
+		t.Fatalf("rs=%v ws=%v err=%v", rs, ws, err)
+	}
+}
