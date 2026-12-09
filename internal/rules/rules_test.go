@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/ChafikGhourabi/devsweep/internal/execx"
@@ -99,12 +100,20 @@ func TestLoadDirWarnings(t *testing.T) {
 
 func env(string) string { return "" }
 
+func resolvedPaths(rs []Resolved, _ []string) []string {
+	var out []string
+	for _, r := range rs {
+		out = append(out, r.Path)
+	}
+	return out
+}
+
 func TestResolveCommandPath(t *testing.T) {
 	d := t.TempDir()
 	f := &execx.FakeRunner{Out: map[string][]byte{"uv cache dir": []byte(d + "\n")}}
 	r := Rule{Paths: []PathSpec{{Command: []string{"uv", "cache", "dir"}, Path: "~/nope"}}}
-	got := Resolve(context.Background(), r, f, "darwin", t.TempDir(), env)
-	if !reflect.DeepEqual(got, []string{d}) {
+	got, _ := Resolve(context.Background(), r, f, "darwin", t.TempDir(), env)
+	if !reflect.DeepEqual(resolvedPaths(got, nil), []string{d}) {
 		t.Fatalf("got %v", got)
 	}
 }
@@ -121,7 +130,7 @@ func TestResolveCommandFailureFallsBack(t *testing.T) {
 		"garbage": {Out: map[string][]byte{"uv cache dir": []byte("Writing error result bundle to /var/x\n")}},
 		"missing": {Missing: map[string]bool{"uv": true}},
 	} {
-		if got := Resolve(context.Background(), r, f, "darwin", home, env); !reflect.DeepEqual(got, want) {
+		if got, _ := Resolve(context.Background(), r, f, "darwin", home, env); !reflect.DeepEqual(resolvedPaths(got, nil), want) {
 			t.Errorf("%s: got %v", name, got)
 		}
 	}
@@ -141,20 +150,92 @@ func TestResolveSpacesAndMissing(t *testing.T) {
 		{Path: "~/missing"},
 		{Path: "~/.claude/projects/*observer-sessions"},
 	}}
-	got := Resolve(context.Background(), r, &execx.FakeRunner{}, "darwin", home, env)
+	got, _ := Resolve(context.Background(), r, &execx.FakeRunner{}, "darwin", home, env)
 	want := []string{filepath.Join(home, "Library/Application Support/X"), filepath.Join(home, ".claude/projects/-a-observer-sessions")}
-	if !reflect.DeepEqual(got, want) {
+	if !reflect.DeepEqual(resolvedPaths(got, nil), want) {
 		t.Fatalf("got %v", got)
 	}
 }
 
 func TestResolveOSFilter(t *testing.T) {
 	home := t.TempDir()
-	r := Rule{Paths: []PathSpec{{Path: home, OS: []string{"linux"}}}}
-	if got := Resolve(context.Background(), r, &execx.FakeRunner{}, "darwin", home, env); len(got) != 0 {
+	sub := filepath.Join(home, "x")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := Rule{Paths: []PathSpec{{Path: sub, OS: []string{"linux"}}}}
+	if got, _ := Resolve(context.Background(), r, &execx.FakeRunner{}, "darwin", home, env); len(got) != 0 {
 		t.Fatalf("got %v", got)
 	}
-	if got := Resolve(context.Background(), r, &execx.FakeRunner{}, "linux", home, env); len(got) != 1 {
+	if got, _ := Resolve(context.Background(), r, &execx.FakeRunner{}, "linux", home, env); len(got) != 1 {
 		t.Fatalf("got %v", got)
+	}
+}
+
+func TestResolveRejectsUnsafe(t *testing.T) {
+	home := t.TempDir()
+	f := &execx.FakeRunner{Out: map[string][]byte{"tool dir": []byte("/\n")}}
+	r := Rule{Paths: []PathSpec{{Path: "~"}, {Command: []string{"tool", "dir"}}}}
+	got, reasons := Resolve(context.Background(), r, f, "darwin", home, env)
+	if len(got) != 0 {
+		t.Fatalf("got %v", got)
+	}
+	want := []string{"unsafe path: " + home + " (home folder)", "unsafe path: / (filesystem root)"}
+	if !reflect.DeepEqual(reasons, want) {
+		t.Fatalf("reasons %q", reasons)
+	}
+}
+
+func TestResolveUnsetVariable(t *testing.T) {
+	r := Rule{Paths: []PathSpec{{Path: "$NOPE/cache"}}}
+	got, reasons := Resolve(context.Background(), r, &execx.FakeRunner{}, "darwin", t.TempDir(), env)
+	if len(got) != 0 || !reflect.DeepEqual(reasons, []string{"unset variable $NOPE"}) {
+		t.Fatalf("got %v %q", got, reasons)
+	}
+}
+
+func TestResolveKeys(t *testing.T) {
+	home := t.TempDir()
+	for _, d := range []string{"a", "b"} {
+		if err := os.MkdirAll(filepath.Join(home, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := Rule{Paths: []PathSpec{{Path: "~/a", Key: "one"}, {Path: "~/b", Key: "two"}}}
+	got, _ := Resolve(context.Background(), r, &execx.FakeRunner{}, "darwin", home, env)
+	want := []Resolved{{Path: filepath.Join(home, "a"), Key: "one"}, {Path: filepath.Join(home, "b"), Key: "two"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestValidateEachChild(t *testing.T) {
+	const need = "each_child rule with several paths needs a unique key on every path"
+	mk := func(specs ...PathSpec) Rule {
+		r := valid()
+		r.EachChild, r.Paths = true, specs
+		return r
+	}
+	cases := []struct {
+		name string
+		r    Rule
+		want string // empty = valid
+	}{
+		{"no keys", mk(PathSpec{Path: "~/a"}, PathSpec{Path: "~/b"}), need},
+		{"keys", mk(PathSpec{Path: "~/a", Key: "ios"}, PathSpec{Path: "~/b", Key: "watchos"}), ""},
+		{"duplicate", mk(PathSpec{Path: "~/a", Key: "a"}, PathSpec{Path: "~/b", Key: "a"}), need},
+		{"bad key", mk(PathSpec{Path: "~/a", Key: "Bad Key"}, PathSpec{Path: "~/b", Key: "b"}), need},
+		{"wildcard", mk(PathSpec{Path: "~/x/*"}), "each_child paths cannot use wildcards"},
+		{"single path no key", mk(PathSpec{Path: "~/a"}), ""},
+		{"os split no keys", mk(PathSpec{Path: "~/a", OS: []string{"darwin"}}, PathSpec{Path: "~/b", OS: []string{"linux"}}), need},
+	}
+	for _, c := range cases {
+		err := c.r.Validate()
+		if c.want == "" && err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: got %v want %q", c.name, err, c.want)
+		}
 	}
 }

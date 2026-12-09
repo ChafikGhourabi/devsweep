@@ -115,14 +115,19 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 			addSkip(r, "conflicts with provider "+r.ID)
 			continue
 		}
-		resolved := rules.Resolve(ctx, r, env.Runner, env.GOOS, env.Home, env.Getenv)
+		resolved, reasons := rules.Resolve(ctx, r, env.Runner, env.GOOS, env.Home, env.Getenv)
+		for _, reason := range reasons {
+			addSkip(r, reason)
+		}
 		if len(resolved) == 0 {
-			addSkip(r, "not found")
+			if len(reasons) == 0 {
+				addSkip(r, "not found")
+			}
 			continue
 		}
-		var ps []string
+		var ps []rules.Resolved
 		for _, p := range resolved {
-			if !ignored(p, env.Ignore) {
+			if !ignored(p.Path, env.Ignore) {
 				ps = append(ps, p)
 			}
 		}
@@ -132,17 +137,19 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 		}
 		resolvedRules = append(resolvedRules, r)
 		if !r.EachChild {
+			var plain []string
 			for _, p := range ps {
-				normalPaths[p] = true
+				normalPaths[p.Path] = true
+				plain = append(plain, p.Path)
 			}
-			targets = append(targets, target{rule: r, id: r.ID, name: r.Name, paths: ps})
+			targets = append(targets, target{rule: r, id: r.ID, name: r.Name, paths: plain})
 			continue
 		}
 		for _, p := range ps {
-			entries, err := os.ReadDir(p)
+			entries, err := os.ReadDir(p.Path)
 			if err != nil {
 				if !errors.Is(err, fs.ErrNotExist) {
-					addSkip(r, "not readable: "+p)
+					addSkip(r, "not readable: "+p.Path)
 				}
 				continue
 			}
@@ -150,14 +157,15 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 				if !e.IsDir() {
 					continue
 				}
-				cp := filepath.Join(p, e.Name())
+				cp := filepath.Join(p.Path, e.Name())
 				if ignored(cp, env.Ignore) {
 					continue
 				}
-				targets = append(targets, target{
-					rule: r, id: r.ID + "/" + e.Name(), name: r.Name + ": " + e.Name(),
-					paths: []string{cp}, child: true,
-				})
+				id, name := r.ID+"/"+e.Name(), r.Name+": "+e.Name()
+				if len(r.Paths) > 1 {
+					id, name = r.ID+"/"+p.Key+"/"+e.Name(), r.Name+": "+p.Key+" "+e.Name()
+				}
+				targets = append(targets, target{rule: r, id: id, name: name, paths: []string{cp}, child: true})
 			}
 		}
 	}
@@ -174,6 +182,29 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 		kept = append(kept, t)
 	}
 	targets = kept
+
+	// Backstop: an ID is used once. The first target or reported item keeps it.
+	usedIDs := map[string]bool{}
+	uniq := targets[:0]
+	for _, t := range targets {
+		if usedIDs[t.id] {
+			addSkip(t.rule, "duplicate id "+t.id)
+			continue
+		}
+		usedIDs[t.id] = true
+		uniq = append(uniq, t)
+	}
+	targets = uniq
+	keptReported := reported[:0]
+	for _, it := range reported {
+		if usedIDs[it.ID] {
+			addSkip(rules.Rule{ID: it.RuleID, Category: it.Category}, "duplicate id "+it.ID)
+			continue
+		}
+		usedIDs[it.ID] = true
+		keptReported = append(keptReported, it)
+	}
+	reported = keptReported
 
 	skip := paths.CloudDirs(env.Home)
 	seen := size.NewInodeSet()

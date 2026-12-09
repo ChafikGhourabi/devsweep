@@ -12,15 +12,25 @@ import (
 	"github.com/ChafikGhourabi/devsweep/internal/paths"
 )
 
-// Resolve returns the existing absolute paths for r on goos, de-duplicated in order.
-func Resolve(ctx context.Context, r Rule, run execx.Runner, goos, home string, getenv func(string) string) []string {
-	var out []string
+// Resolved is one existing, safe target path and the key of the spec it came from.
+type Resolved struct{ Path, Key string }
+
+// Resolve returns the existing, safe absolute paths for r on goos, de-duplicated
+// in order (the first spec to produce a path keeps it). The second value holds
+// the skip reasons for paths it dropped: an unsafe path or an unset variable.
+func Resolve(ctx context.Context, r Rule, run execx.Runner, goos, home string, getenv func(string) string) ([]Resolved, []string) {
+	var out []Resolved
+	var reasons []string
 	seen := map[string]bool{}
-	add := func(p string) {
+	add := func(p, key string) {
 		p = filepath.Clean(p)
+		if err := paths.CheckTarget(p, home); err != nil {
+			reasons = append(reasons, "unsafe path: "+p+" ("+err.Error()+")")
+			return
+		}
 		if !seen[p] {
 			seen[p] = true
-			out = append(out, p)
+			out = append(out, Resolved{Path: p, Key: key})
 		}
 	}
 	for _, spec := range r.Paths {
@@ -28,7 +38,7 @@ func Resolve(ctx context.Context, r Rule, run execx.Runner, goos, home string, g
 			continue
 		}
 		if p, ok := fromCommand(ctx, spec, run); ok {
-			add(p)
+			add(p, spec.Key)
 			continue
 		}
 		if spec.Path == "" {
@@ -36,6 +46,7 @@ func Resolve(ctx context.Context, r Rule, run execx.Runner, goos, home string, g
 		}
 		pat, err := paths.Expand(spec.Path, home, getenv)
 		if err != nil {
+			reasons = append(reasons, err.Error())
 			continue
 		}
 		if !filepath.IsAbs(pat) {
@@ -44,13 +55,13 @@ func Resolve(ctx context.Context, r Rule, run execx.Runner, goos, home string, g
 		if strings.ContainsAny(pat, "*?[") {
 			matches, _ := filepath.Glob(pat)
 			for _, m := range matches {
-				add(m)
+				add(m, spec.Key)
 			}
 		} else if _, err := os.Lstat(pat); err == nil {
-			add(pat)
+			add(pat, spec.Key)
 		}
 	}
-	return out
+	return out, reasons
 }
 
 func fromCommand(ctx context.Context, spec PathSpec, run execx.Runner) (string, bool) {

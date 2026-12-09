@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"testing"
 
@@ -234,5 +235,22 @@ func TestProviderUnsafePathsDropped(t *testing.T) {
 	m, found := byID(rep, "fake/mixed")
 	if !found || len(m.Paths) != 1 || m.Paths[0] != ok {
 		t.Fatalf("mixed %+v", m)
+	}
+}
+
+func TestAuditDuplicateIDBackstop(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "d1", "a.bin"), mib)
+	write(t, filepath.Join(home, "d2", "b.bin"), mib)
+	p := fakeProvider{info: ProviderInfo{ID: "p", Name: "P", Category: "tools"}, cands: []Candidate{
+		{Suffix: "x", Name: "First", Risk: rules.Safe, Paths: []string{filepath.Join(home, "d1")}},
+		{Suffix: "x", Name: "Second", Risk: rules.Safe, Paths: []string{filepath.Join(home, "d2")}},
+	}}
+	rep := Run(context.Background(), nil, withProviders(env(home), p))
+	if len(rep.Items) != 1 || rep.Items[0].ID != "p/x" || rep.Items[0].Name != "First" {
+		t.Fatalf("items %+v", rep.Items)
+	}
+	if got := skipReasons(rep, "p"); !reflect.DeepEqual(got, []string{"duplicate id p/x"}) {
+		t.Fatalf("skips %q", got)
 	}
 }

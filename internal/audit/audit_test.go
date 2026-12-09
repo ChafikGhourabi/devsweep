@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -422,5 +423,34 @@ func TestDevToolsAvailable(t *testing.T) {
 	e.Runner = &execx.FakeRunner{Missing: map[string]bool{"xcode-select": true}}
 	if DevToolsAvailable(ctx, e) {
 		t.Fatal("darwin without xcode-select")
+	}
+}
+
+func TestAuditEachChildKeyedIDs(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "A", "16.0", "f"), mib)
+	write(t, filepath.Join(home, "B", "16.0", "f"), mib)
+	r := rule("r", "x", rules.Review, "~/A", "~/B")
+	r.EachChild = true
+	r.Paths[0].Key, r.Paths[1].Key = "ios", "watchos"
+	rep := Run(context.Background(), []rules.Rule{r}, env(home))
+	for id, name := range map[string]string{"r/ios/16.0": "r: ios 16.0", "r/watchos/16.0": "r: watchos 16.0"} {
+		it, ok := byID(rep, id)
+		if !ok || it.Name != name {
+			t.Fatalf("%s: %+v", id, rep.Items)
+		}
+	}
+}
+
+func TestAuditUnsafeRulePathSkipped(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "f"), mib)
+	rep := Run(context.Background(), []rules.Rule{rule("r", "x", rules.Safe, "~")}, env(home))
+	if len(rep.Items) != 0 {
+		t.Fatalf("items %+v", rep.Items)
+	}
+	want := []string{"unsafe path: " + home + " (home folder)"}
+	if got := skipReasons(rep, "r"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q", got)
 	}
 }
