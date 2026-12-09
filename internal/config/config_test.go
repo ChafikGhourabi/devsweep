@@ -69,19 +69,22 @@ func writeCfg(t *testing.T, content string) paths.Dirs {
 
 func TestLoadRejectsUnknownKey(t *testing.T) {
 	for name, content := range map[string]string{
-		"plain":     "ignored: [x]\n",
-		"anchored":  "base: &b {ignored: [x]}\nproject_roots: []\n",
-		"merge":     "x: &b {ignored: [x]}\n<<: *b\n",
-		"mergeonly": "<<: {ignored: [x]}\n",
+		"plain":           "ignored: [x]\n",
+		"mergeseqanchor":  "<<: [&b {ignored: [x]}]\n",
+		"mergeanchorused": "<<: &b {ignored: [x]}\nstale_days: 5\n",
+		"mergeonly":       "<<: {ignored: [x]}\n",
 	} {
 		_, err := Load(writeCfg(t, content))
-		if err == nil || !strings.Contains(err.Error(), "not found") {
+		if err == nil || !strings.Contains(err.Error(), "field ignored not found") {
 			t.Fatalf("%s: err = %v", name, err)
 		}
 	}
-	_, err := Load(writeCfg(t, "ignored: [x]\n"))
-	if err == nil || !strings.Contains(err.Error(), "field ignored not found") {
-		t.Fatal(err)
+}
+
+func TestLoadRejectsSecondDocument(t *testing.T) {
+	_, err := Load(writeCfg(t, "stale_days: 5\n---\nignored: [x]\n"))
+	if err == nil || !strings.HasSuffix(err.Error(), "only one YAML document is allowed") {
+		t.Fatalf("err = %v", err)
 	}
 }
 

@@ -64,6 +64,10 @@ func Load(d paths.Dirs) (Config, error) {
 	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
 		return Config{}, fmt.Errorf("parse %s: %w", file, err)
 	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return Config{}, fmt.Errorf("%s: only one YAML document is allowed", file)
+	}
 	if c.TrashRetentionDays < 0 {
 		return Config{}, fmt.Errorf("%s: trash_retention_days must not be negative", file)
 	}
