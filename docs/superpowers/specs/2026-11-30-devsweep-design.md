@@ -275,6 +275,7 @@ From the two real sessions plus the obvious neighbours:
    known artifact dir names directly in that project (`node_modules`,
    `target`, `build`, `dist`, `.gradle`, `.venv`, `Pods`, `.next`); the scope
    guard checks the target is exactly `<project>/<artifact-name>`.
+   Superseded for last activity by 2026-12-08-devsweep-hardening-design.md (combined activity signal).
 5. **Command-based cleans** (e.g. `docker builder prune -f`, `go clean
    -modcache`, `simctl delete unavailable`) trust the tool: the scope guard
    applies only to deletes devsweep performs itself. Dry-run prints the

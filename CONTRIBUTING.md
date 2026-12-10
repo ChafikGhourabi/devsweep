@@ -21,9 +21,17 @@ Built-in rules live in `internal/rules/builtin/*.yaml`, grouped by category
   clean:
     command: [uv, cache, prune]  # prefer the tool's own cleaner
   busy:
-    processes: ["uv "]           # substring of a running command line
+    processes: ["uv "]           # substring anywhere in a running command line
   notes: Rebuilt on next install.
 ```
+
+Rule files are read strictly: an unknown field (a typo such as `each_childs`)
+makes devsweep skip the rule with a warning. A rule with `each_child: true` and
+several paths gives each path a lowercase `key`; it becomes part of the item IDs
+(`<rule>/<key>/<child>`, e.g. `xcode-device-support/ios/<child>`). Busy
+`processes` entries are matched anywhere in a process's command line, so use a
+distinctive fragment (such as an install path), and a failure to check counts as
+busy.
 
 Choosing `risk`:
 

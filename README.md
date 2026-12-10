@@ -10,10 +10,10 @@ Scan, audit, inspect, and safely clean the space eaten by simulators, emulators,
 
 ### Prebuilt binary (macOS, Linux)
 
-Download the archive for your platform from the [latest release](https://github.com/ChafikGhourabi/devsweep/releases/latest), then verify and unpack it. With the GitHub CLI (replace the version and platform: `darwin_arm64`, `darwin_amd64`, `linux_amd64`, `linux_arm64`):
+Download the archive for your platform from the [latest release](https://github.com/ChafikGhourabi/devsweep/releases/latest), then verify and unpack it. With the GitHub CLI (replace the platform: `darwin_arm64`, `darwin_amd64`, `linux_amd64`, `linux_arm64`):
 
 ```sh
-gh release download v0.2.0 -R ChafikGhourabi/devsweep -p '*darwin_arm64.tar.gz' -p checksums.txt
+gh release download -R ChafikGhourabi/devsweep -p '*darwin_arm64.tar.gz' -p checksums.txt
 shasum -a 256 -c checksums.txt --ignore-missing
 gh attestation verify devsweep_*_darwin_arm64.tar.gz -R ChafikGhourabi/devsweep
 tar xzf devsweep_*_darwin_arm64.tar.gz && ./devsweep version
@@ -44,7 +44,7 @@ Providers (Go code, in `internal/providers/`) cover tools whose state needs a re
 - `xcode-runtimes`: one item per installed, deletable simulator runtime, with the size Xcode reports (macOS only)
 - `android-avds`: one item per Android Virtual Device, with `avdmanager delete avd`
 - `docker`: build cache, untagged images, unused images and stopped containers as totals, plus one `backup` item per unused volume (from `docker system df -v`); shows `not running` when the daemon is down
-- `stale-projects`: build folders (`node_modules`, `.next`, `target`, ...) in project directories untouched for `stale_days` (set `project_roots` and `stale_days` in `config.yaml`)
+- `stale-projects`: build folders (`node_modules`, `.next`, `target`, ...) in project directories untouched for `stale_days` (set `project_roots` and `stale_days` in `config.yaml`). Last activity is the newest of the last commit, the git index or HEAD, and any file outside build folders, so uncommitted edits and recent checkouts count
 
 ## Commands
 
@@ -61,13 +61,18 @@ devsweep never modifies anything you own (it only creates its own config file at
 ## Sample `audit` output
 
 ```text
+ai-tools
+  RISK    NAME                                   SIZE       AGE  HOW
+  backup  Claude Code transcripts: -home-me-app  ~12.3 kB   5mo  move to trash
+
 android
-  RISK  NAME           SIZE      AGE  HOW
-  safe  Gradle caches  ~4.2 GB   2d   delete
+  RISK  NAME           SIZE     AGE  HOW
+  safe  Gradle caches  ~4.2 GB  2d   delete
 
 apple
-  RISK    NAME                              SIZE      AGE    HOW
-  review  Simulator: iPhone 16 (iOS 26.5)   ~6.1 GB   12d    xcrun simctl delete 0A1B2C3D-0000-4000-8000-000000000001
+  RISK    NAME                                                  SIZE     AGE  HOW
+  review  Xcode device support: ios iPhone99,9 26.5 (23F77)     ~2.3 GB  40d  delete
+  review  Simulator: iPhone 16 (iOS 26.5)                       ~6.1 GB  12d  xcrun simctl delete 0A1B2C3D-0000-4000-8000-000000000001
 
 package-caches
   RISK  NAME           SIZE      AGE  HOW
@@ -86,7 +91,7 @@ Risk levels: `safe` (regenerated automatically), `review` (check first), `backup
 
 ## Adding a rule
 
-Drop a YAML file in `~/.config/devsweep/rules/` (or `$XDG_CONFIG_HOME/devsweep/rules/`, or the `rules_dir` set in `config.yaml`). A user rule with the same `id` as a built-in one replaces it. Invalid files are skipped with a warning; see `devsweep doctor`.
+Drop a YAML file in `~/.config/devsweep/rules/` (or `$XDG_CONFIG_HOME/devsweep/rules/`, or the `rules_dir` set in `config.yaml`). A user rule with the same `id` as a built-in one replaces it. Invalid files are skipped with a warning; see `devsweep doctor`. Unknown fields (a typo such as `each_childs`) make devsweep skip the rule with a warning.
 
 ```yaml
 - id: my-tool-cache
@@ -102,6 +107,8 @@ Drop a YAML file in `~/.config/devsweep/rules/` (or `$XDG_CONFIG_HOME/devsweep/r
     processes: ["my-tool "]
   notes: Rebuilt on next run.
 ```
+
+A rule with `each_child: true` and several paths gives each path a lowercase `key`, which becomes part of the item IDs (`<rule>/<key>/<child>`), for example `xcode-device-support/ios/<child>`. Busy `processes` entries are matched anywhere in a process's command line, so use a distinctive fragment such as an install path. If devsweep cannot check for running processes, the item is shown as busy.
 
 ## License
 
