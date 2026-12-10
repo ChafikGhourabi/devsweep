@@ -360,3 +360,30 @@ func TestNewest(t *testing.T) {
 		t.Fatalf("cancel: %v", err)
 	}
 }
+
+func TestNewestIncomplete(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores permissions")
+	}
+	root := t.TempDir()
+	oldT := time.Now().AddDate(0, 0, -10)
+	writeFile(t, filepath.Join(root, "old"), 4096)
+	if err := os.Chtimes(filepath.Join(root, "old"), oldT, oldT); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(root, "locked")
+	if err := os.MkdirAll(bad, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(bad, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(bad, 0o755) })
+	got, err := Newest(context.Background(), root, nil, time.Time{})
+	if !errors.Is(err, ErrIncomplete) {
+		t.Fatalf("err %v", err)
+	}
+	if !got.Equal(oldT) {
+		t.Fatalf("got %v want %v", got, oldT)
+	}
+}

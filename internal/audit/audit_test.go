@@ -537,3 +537,33 @@ func TestAuditAgeDroppedChildCountedByParent(t *testing.T) {
 		}
 	}
 }
+
+func TestAuditAgeUnreadableDropped(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores permissions")
+	}
+	home := t.TempDir()
+	child := filepath.Join(home, "c", "x")
+	write(t, filepath.Join(child, "f"), mib)
+	old := time.Now().AddDate(0, 0, -40)
+	if err := os.Chtimes(filepath.Join(child, "f"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(child, "locked")
+	if err := os.MkdirAll(bad, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(bad, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(bad, 0o755) })
+	r := ageRule("c", "~/c")
+	rep := mustRun(t, []rules.Rule{r}, env(home))
+	if _, ok := byID(rep, "c/x"); ok {
+		t.Fatalf("must be dropped: %+v", rep.Items)
+	}
+	got := skipReasons(rep, "c")
+	if len(got) != 1 || got[0] != "could not check age: "+child {
+		t.Fatalf("%v", got)
+	}
+}

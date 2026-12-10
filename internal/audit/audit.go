@@ -188,8 +188,12 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) (Report, error) {
 			if cerr := ctx.Err(); cerr != nil {
 				return Report{}, cerr
 			}
-			if err == nil && newest.After(threshold) {
+			if newest.After(threshold) {
 				addSkip(t.rule, fmt.Sprintf("newer than %d days", t.rule.MinAgeDays))
+				continue
+			}
+			if errors.Is(err, size.ErrIncomplete) {
+				addSkip(t.rule, "could not check age: "+t.paths[0])
 				continue
 			}
 		}

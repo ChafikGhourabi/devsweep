@@ -4,6 +4,7 @@ package size
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -299,10 +300,17 @@ func (w *walker) scan(t *total, it item) {
 	}
 }
 
+// ErrIncomplete is wrapped by Newest when some directory or entry under the
+// root could not be read, so the returned time may be too old.
+var ErrIncomplete = errors.New("could not read everything")
+
 // Newest returns the newest regular-file mtime under root, never following
 // symlinks, never crossing filesystems and never entering skip. It returns
 // as soon as it sees an mtime after `after`; a zero `after` disables that
-// early exit and scans fully. A cancelled ctx returns ctx.Err().
+// early exit and scans fully. When something under root cannot be read it
+// finishes the walk and returns the newest time seen with an error wrapping
+// ErrIncomplete (unless the early exit fired first). A cancelled ctx returns
+// ctx.Err().
 func Newest(ctx context.Context, root string, skip []string, after time.Time) (time.Time, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
@@ -318,6 +326,7 @@ func Newest(ctx context.Context, root string, skip []string, after time.Time) (t
 	}
 	_, rootDev, _, _, _ := statInfo(fi)
 	var newest time.Time
+	incomplete := false
 	var walk func(dir string) (bool, error)
 	walk = func(dir string) (bool, error) {
 		if err := ctx.Err(); err != nil {
@@ -325,12 +334,15 @@ func Newest(ctx context.Context, root string, skip []string, after time.Time) (t
 		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {
-			return false, nil // unreadable: measuring reports it
+			incomplete = true // keep the entries we did get
 		}
 		for _, e := range entries {
 			p := filepath.Join(dir, e.Name())
 			efi, lerr := os.Lstat(p)
 			if lerr != nil {
+				if !errors.Is(lerr, os.ErrNotExist) {
+					incomplete = true
+				}
 				continue
 			}
 			if efi.IsDir() {
@@ -366,8 +378,12 @@ func Newest(ctx context.Context, root string, skip []string, after time.Time) (t
 	if _, skipped := skipSet[abs]; skipped {
 		return time.Time{}, nil
 	}
-	if _, err := walk(abs); err != nil {
+	done, err := walk(abs)
+	if err != nil {
 		return time.Time{}, err
+	}
+	if incomplete && !done {
+		return newest, fmt.Errorf("%s: %w", abs, ErrIncomplete)
 	}
 	return newest, nil
 }
