@@ -203,3 +203,52 @@ func TestAVDsMissingDir(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestAVDDropWarnings(t *testing.T) {
+	e, root := newEnv(t, "")
+	file := filepath.Join(root, "afile")
+	write(t, file, "x")
+	write(t, filepath.Join(root, "NotDir.ini"), "path="+file+"\n")
+	write(t, filepath.Join(root, "Out.ini"), "path=/tmp/elsewhere.avd\n")
+	write(t, filepath.Join(root, "Gone.ini"), "path="+filepath.Join(root, "gone.avd")+"\n")
+	var warns []string
+	e = audit.WithWarn(e, func(r string) { warns = append(warns, r) })
+	if cands := collect(t, e); len(cands) != 0 {
+		t.Fatalf("got %+v", cands)
+	}
+	want := map[string]bool{
+		"android-avds: dropped " + file + " (not a directory)":            true,
+		"android-avds: dropped /tmp/elsewhere.avd (outside " + root + ")": true,
+	}
+	if len(warns) != 2 || !want[warns[0]] || !want[warns[1]] {
+		t.Fatalf("warns %v", warns)
+	}
+}
+
+func TestAVDLstatErrorWarned(t *testing.T) {
+	e, root := newEnv(t, "")
+	locked := filepath.Join(root, "locked")
+	if err := os.MkdirAll(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(locked, "X.avd")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(root, "X.ini"), "path="+dir+"\n")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Skip("chmod unavailable")
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	if _, err := os.Lstat(dir); err == nil {
+		t.Skip("running as a user that ignores permissions")
+	}
+	var warns []string
+	e = audit.WithWarn(e, func(r string) { warns = append(warns, r) })
+	if cands := collect(t, e); len(cands) != 0 {
+		t.Fatalf("got %+v", cands)
+	}
+	if len(warns) != 1 || !strings.HasPrefix(warns[0], "android-avds: dropped "+dir+" (") || !strings.Contains(warns[0], "permission denied") {
+		t.Fatalf("warns %v", warns)
+	}
+}

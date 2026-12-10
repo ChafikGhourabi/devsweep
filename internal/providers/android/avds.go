@@ -127,6 +127,9 @@ func (avds) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, erro
 		dir = filepath.Clean(dir)
 		st, err := os.Lstat(dir)
 		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				env.Warn(fmt.Sprintf("android-avds: dropped %s (%v)", dir, err))
+			}
 			continue
 		}
 		if st.Mode()&os.ModeSymlink != 0 {

@@ -100,6 +100,7 @@ func (simulators) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate
 	}
 	root := filepath.Join(env.Home, "Library/Developer/CoreSimulator/Devices")
 	type unavail struct{ dir, udid string }
+	groupBusy := false
 	var unavailable []unavail
 	var out []audit.Candidate
 	for _, d := range devs {
@@ -107,12 +108,15 @@ func (simulators) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate
 			continue
 		}
 		dir := filepath.Clean(filepath.Dir(d.DataPath))
-		if filepath.Dir(dir) != root {
+		if !filepath.IsAbs(d.DataPath) || filepath.Dir(dir) != root {
 			env.Warn(fmt.Sprintf("xcode-simulators: dropped %s (outside %s)", dir, root))
 			continue
 		}
 		if !d.IsAvailable {
 			unavailable = append(unavailable, unavail{dir, d.UDID})
+			if d.State != "Shutdown" {
+				groupBusy = true
+			}
 			continue
 		}
 		c := audit.Candidate{
@@ -124,7 +128,11 @@ func (simulators) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate
 			Notes:  "Apps and data installed on this simulator are lost",
 		}
 		if d.State != "Shutdown" {
-			c.Busy, c.BusyReason = true, "simulator is "+strings.ToLower(d.State)
+			state := strings.ToLower(d.State)
+			if state == "" {
+				state = "unknown"
+			}
+			c.Busy, c.BusyReason = true, "simulator is "+state
 		}
 		out = append(out, c)
 	}
@@ -143,6 +151,9 @@ func (simulators) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate
 			Paths:  dirs,
 			Clean:  clean,
 			Notes:  "Their runtime is gone; they can never boot again",
+		}
+		if groupBusy {
+			group.Busy, group.BusyReason = true, "a simulator in this group is running"
 		}
 		out = append([]audit.Candidate{group}, out...)
 	}

@@ -232,3 +232,54 @@ func TestRuntimesBusyWhenDevicesFail(t *testing.T) {
 		t.Fatalf("got %+v", cands[0])
 	}
 }
+
+func TestSimulatorsRelativeHomeDropped(t *testing.T) {
+	e := audit.Env{Home: "rel", GOOS: "linux"}
+	body := `{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-5":[
+{"udid":"R1","name":"A","state":"Shutdown","isAvailable":true,"dataPath":"rel/Library/Developer/CoreSimulator/Devices/R1/data"}]}}`
+	e.Runner = &execx.FakeRunner{Out: map[string][]byte{devicesKey: []byte(body)}}
+	var warns []string
+	e = audit.WithWarn(e, func(r string) { warns = append(warns, r) })
+	cands, err := NewSimulators().Collect(context.Background(), e)
+	if err != nil || len(cands) != 0 || len(warns) != 1 {
+		t.Fatalf("got %+v %v %v", cands, err, warns)
+	}
+}
+
+func TestSimulatorsUnavailableGroupBusy(t *testing.T) {
+	e := env(t, nil)
+	body := `{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-17-0":[
+{"udid":"U1","name":"A","state":"Shutdown","isAvailable":false,"dataPath":"@HOME@/Library/Developer/CoreSimulator/Devices/U1/data"},
+{"udid":"U2","name":"B","state":"Booted","isAvailable":false,"dataPath":"@HOME@/Library/Developer/CoreSimulator/Devices/U2/data"}]}}`
+	body = strings.ReplaceAll(body, "@HOME@", e.Home)
+	e.Runner = &execx.FakeRunner{Out: map[string][]byte{devicesKey: []byte(body)}}
+	cands, err := NewSimulators().Collect(context.Background(), e)
+	if err != nil || len(cands) != 1 {
+		t.Fatalf("got %+v %v", cands, err)
+	}
+	if !cands[0].Busy || cands[0].BusyReason != "a simulator in this group is running" {
+		t.Fatalf("got %+v", cands[0])
+	}
+}
+
+func TestSimulatorsEmptyStateBusyUnknown(t *testing.T) {
+	e := env(t, nil)
+	body := `{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-5":[
+{"udid":"E1","name":"A","isAvailable":true,"dataPath":"@HOME@/Library/Developer/CoreSimulator/Devices/E1/data"}]}}`
+	body = strings.ReplaceAll(body, "@HOME@", e.Home)
+	e.Runner = &execx.FakeRunner{Out: map[string][]byte{devicesKey: []byte(body)}}
+	cands, _ := NewSimulators().Collect(context.Background(), e)
+	if len(cands) != 1 || !cands[0].Busy || cands[0].BusyReason != "simulator is unknown" {
+		t.Fatalf("got %+v", cands)
+	}
+}
+
+func TestRuntimesBusyWhenDeviceBooting(t *testing.T) {
+	e := env(t, nil)
+	body := `{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-5":[{"udid":"B1","name":"A","state":"Booting","isAvailable":true}]}}`
+	e.Runner = &execx.FakeRunner{Out: map[string][]byte{runtimesKey: fixture(t, "runtimes.json", e.Home), devicesKey: []byte(body)}}
+	cands, _ := NewRuntimes().Collect(context.Background(), e)
+	if len(cands) != 1 || !cands[0].Busy || cands[0].BusyReason != "a simulator on this runtime is running" {
+		t.Fatalf("got %+v", cands)
+	}
+}
