@@ -16,6 +16,7 @@ import (
 	"github.com/ChafikGhourabi/devsweep/internal/paths"
 	"github.com/ChafikGhourabi/devsweep/internal/providers"
 	"github.com/ChafikGhourabi/devsweep/internal/rules"
+	"github.com/ChafikGhourabi/devsweep/internal/trash"
 )
 
 // Deps lets tests inject the environment; nil fields use the real ones.
@@ -24,6 +25,13 @@ type Deps struct {
 	Rules     []rules.Rule
 	Dirs      *paths.Dirs
 	Providers []audit.Provider // nil: built-in providers on a real run, none when Env is injected
+	// Stdin is where clean reads its answers; nil means os.Stdin.
+	Stdin io.Reader
+	// StdinIsTerminal says whether Stdin is a terminal; nil checks os.Stdin.
+	StdinIsTerminal *bool
+	// AfterPlan is a test-only hook called after clean built its plan and
+	// before the first confirmation. It is nil in production.
+	AfterPlan func()
 }
 
 // state is everything a command needs, resolved from deps and the real OS.
@@ -37,6 +45,15 @@ type state struct {
 	Warnings []rules.LoadWarning
 	// ConfigWarnings are config entries that were skipped.
 	ConfigWarnings []string
+	// RealEnv is true when Env was built here (not injected by a test).
+	RealEnv bool
+	// Trash is the trash store; Protected is devsweep's state directory and
+	// every trash root (both spellings when symlinks differ).
+	Trash     *trash.Store
+	Protected []string
+	// RootsErr is the error from reading the trash roots; clean fails closed
+	// on it.
+	RootsErr error
 }
 
 func (d Deps) dirs() (paths.Dirs, error) {
@@ -77,17 +94,20 @@ func (d Deps) resolve() (state, error) {
 	if d.Env != nil {
 		st.Env = *d.Env
 	} else {
+		st.RealEnv = true
 		runner := execx.OSRunner{Timeout: 10 * time.Second}
 		st.Env = audit.Env{
 			Home: st.Dirs.Home, GOOS: runtime.GOOS, Getenv: os.Getenv,
 			Runner: runner, Busy: busy.Checker{Runner: runner}, Now: time.Now(),
 		}
 	}
+	builtin, warns := providers.Builtin(cfg, st.Dirs)
+	st.ConfigWarnings = warns
 	switch {
 	case d.Providers != nil:
 		st.Env.Providers = d.Providers
 	case d.Env == nil:
-		st.Env.Providers, st.ConfigWarnings = providers.Builtin(cfg, st.Dirs)
+		st.Env.Providers = builtin
 	}
 	st.Env.Providers = slices.DeleteFunc(slices.Clone(st.Env.Providers), func(p audit.Provider) bool { return p == nil })
 	if st.Env.Getenv == nil {
@@ -103,11 +123,52 @@ func (d Deps) resolve() (state, error) {
 		}
 		st.Env.Ignore = append(st.Env.Ignore, p)
 	}
+
+	st.Trash = trash.NewStore(st.Dirs.State, st.Env.Home, Version)
+	own := []string{st.Dirs.State}
+	roots, rerr := st.Trash.Roots()
+	st.RootsErr = rerr
+	own = append(own, roots...)
+	for _, p := range own {
+		for _, form := range spellings(p) {
+			if !slices.Contains(st.Protected, form) {
+				st.Protected = append(st.Protected, form)
+			}
+		}
+	}
+	st.Env.Ignore = append(st.Env.Ignore, st.Protected...)
 	return st, nil
+}
+
+// spellings returns p and, when different, its symlink-resolved form (the
+// deepest existing ancestor resolved).
+func spellings(p string) []string {
+	out := []string{filepath.Clean(p)}
+	cur, rest := out[0], ""
+	for {
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			if f := filepath.Join(real, rest); f != out[0] {
+				out = append(out, f)
+			}
+			return out
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return out
+		}
+		rest = filepath.Join(filepath.Base(cur), rest)
+		cur = parent
+	}
 }
 
 func warnSkipped(w io.Writer, ws []rules.LoadWarning) {
 	for _, x := range ws {
 		fmt.Fprintf(w, "warning: %s: %s\n", x.File, x.Err)
+	}
+}
+
+func warnConfig(w io.Writer, ws []string) {
+	for _, x := range ws {
+		fmt.Fprintf(w, "warning: %s\n", x)
 	}
 }

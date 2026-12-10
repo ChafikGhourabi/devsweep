@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -28,6 +27,7 @@ func NewRootCmdWith(out io.Writer, deps Deps) *cobra.Command {
 	root.AddCommand(newVersionCmd(out))
 	root.AddCommand(newScanCmd(out))
 	root.AddCommand(newAuditCmd(out, deps))
+	root.AddCommand(newCleanCmd(out, deps))
 	root.AddCommand(newInspectCmd(out, deps))
 	root.AddCommand(newRulesCmd(out, deps))
 	root.AddCommand(newDoctorCmd(out, deps))
@@ -48,19 +48,9 @@ func Execute() int {
 	case 130:
 		fmt.Fprintln(os.Stderr, "interrupted")
 	default:
-		fmt.Fprintln(os.Stderr, err)
+		if msg := err.Error(); msg != "" {
+			fmt.Fprintln(os.Stderr, msg)
+		}
 	}
 	return code
-}
-
-// exitCode maps a command error to the process exit code: 130 when the run
-// was cancelled (Ctrl-C), 1 for any other error.
-func exitCode(err error) int {
-	switch {
-	case err == nil:
-		return 0
-	case errors.Is(err, context.Canceled):
-		return 130
-	}
-	return 1
 }

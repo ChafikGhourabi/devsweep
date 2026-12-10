@@ -488,3 +488,18 @@ func TestIgnoreExpandedMustBeAbsolute(t *testing.T) {
 		t.Fatalf("got %v, want %q", err, want)
 	}
 }
+
+func TestAuditPrintsConfigWarnings(t *testing.T) {
+	deps, _ := fixture(t)
+	if err := os.MkdirAll(deps.Dirs.Config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "project_roots: [\"$DEVSWEEP_UNSET_TEST_VAR/x\"]\n"
+	if err := os.WriteFile(filepath.Join(deps.Dirs.Config, "config.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, errs, err := run(t, deps, "audit")
+	if err != nil || !strings.Contains(errs, "warning: project_roots entry") {
+		t.Errorf("%v %q", err, errs)
+	}
+}
