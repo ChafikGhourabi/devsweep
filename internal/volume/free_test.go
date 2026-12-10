@@ -1,6 +1,7 @@
 package volume
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -33,5 +34,20 @@ func TestFreedSumsDeltas(t *testing.T) {
 	neg := []Probe{{Dev: 1, Free: 10}}
 	if got := Freed(before[:1], neg); got != 0 {
 		t.Errorf("negative Freed = %d, want 0", got)
+	}
+}
+
+func TestSampleDanglingSymlinkUsesParent(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "dangling")
+	if err := os.Symlink(filepath.Join(dir, "nowhere"), link); err != nil {
+		t.Fatal(err)
+	}
+	ps, err := Sample([]string{link})
+	if err != nil {
+		t.Fatalf("dangling symlink must not error: %v", err)
+	}
+	if len(ps) != 1 || ps[0].Path != dir {
+		t.Fatalf("probe = %+v, want parent %s", ps, dir)
 	}
 }

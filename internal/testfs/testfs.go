@@ -1,10 +1,16 @@
 // Package testfs provides a temp-directory world for tests that delete or move
-// files. It fails the test when anything outside its root changed.
+// files.
 //
-// The guarantee is exactly this: the entries directly inside the temp root's
-// parent directory (non-recursive) and a recursive canary tree outside the
-// root are snapshotted and re-checked at cleanup. It does not watch the real
-// $HOME; the engine's own code refuses paths outside home and trash roots.
+// What World guards: at cleanup it fails the test if the recursive canary tree
+// (a sibling temp tree outside the root) changed in any way, or if an entry
+// that already existed directly inside the temp root's parent directory at
+// NewWorld time was removed or modified (mode; for non-directories also size,
+// mtime and link target). Entries added later (for example another
+// t.TempDir()) are tolerated, as are changes under Root.
+//
+// What it does not guard: the real /tmp, the real $HOME or anything else
+// outside those snapshots. The real guard is the engine's own refusal of paths
+// outside Env.Home and the trash roots.
 package testfs
 
 import (
@@ -22,10 +28,21 @@ import (
 // World is a fake home and state directory inside a temp root.
 type World struct {
 	Root, Home, State, Canary string
+
+	t            testing.TB
+	parent       string
+	beforeParent map[string]string
+	beforeCanary map[string]string
+}
+
+// check re-snapshots and returns every difference found outside the root.
+func (w *World) check() []string {
+	diff := compare("parent directory", w.beforeParent, snapshotDir(w.parent, w.Root), true)
+	return append(diff, compare("canary tree", w.beforeCanary, snapshotTree(w.Canary), false)...)
 }
 
 // NewWorld builds the world, points HOME and XDG_* at it and registers the
-// outside-change check as a cleanup.
+// outside-change check as a cleanup. See the package doc for what it guards.
 func NewWorld(t *testing.T) *World {
 	t.Helper()
 	root := t.TempDir()
@@ -34,6 +51,7 @@ func NewWorld(t *testing.T) *World {
 		Home:   filepath.Join(root, "home"),
 		State:  filepath.Join(root, "state"),
 		Canary: t.TempDir(),
+		t:      t,
 	}
 	for _, d := range []string{w.Home, w.State} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -56,13 +74,11 @@ func NewWorld(t *testing.T) *World {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(w.Root, "xdg-state"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(w.Root, "xdg-config"))
 
-	parent := filepath.Dir(root)
-	beforeParent := snapshotDir(parent, root)
-	beforeCanary := snapshotTree(w.Canary)
+	w.parent = filepath.Dir(root)
+	w.beforeParent = snapshotDir(w.parent, root)
+	w.beforeCanary = snapshotTree(w.Canary)
 	t.Cleanup(func() {
-		diff := compare("parent directory", beforeParent, snapshotDir(parent, root))
-		diff = append(diff, compare("canary tree", beforeCanary, snapshotTree(w.Canary))...)
-		if len(diff) > 0 {
+		if diff := w.check(); len(diff) > 0 {
 			t.Errorf("testfs: changes outside the world root:\n  %s", strings.Join(diff, "\n  "))
 		}
 	})
@@ -72,41 +88,51 @@ func NewWorld(t *testing.T) *World {
 // WriteFile writes size bytes under Home at rel and returns the path.
 func (w *World) WriteFile(rel string, size int) string {
 	p := filepath.Join(w.Home, rel)
+	w.t.Helper()
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		panic(err)
+		w.t.Fatal(err)
 	}
 	if err := os.WriteFile(p, make([]byte, size), 0o644); err != nil {
-		panic(err)
+		w.t.Fatal(err)
 	}
 	return p
 }
 
 // Symlink creates link pointing at target, creating link's parent.
 func (w *World) Symlink(target, link string) {
+	w.t.Helper()
 	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
-		panic(err)
+		w.t.Fatal(err)
 	}
 	if err := os.Symlink(target, link); err != nil {
-		panic(err)
+		w.t.Fatal(err)
 	}
 }
 
 // Tree returns the sorted relative listing of path, symlinks not followed.
 func (w *World) Tree(path string) []string {
+	w.t.Helper()
 	var out []string
-	_ = filepath.WalkDir(path, func(p string, _ fs.DirEntry, err error) error {
-		if err != nil || p == path {
+	err := filepath.WalkDir(path, func(p string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == path {
 			return nil
 		}
 		rel, _ := filepath.Rel(path, p)
 		out = append(out, rel)
 		return nil
 	})
+	if err != nil {
+		w.t.Fatal(err)
+	}
 	sort.Strings(out)
 	return out
 }
 
-// snapshotDir records the names and modes of dir's direct entries, skipping skip.
+// snapshotDir records dir's direct entries (mode; size, mtime and link target for
+// non-directories), skipping skip.
 func snapshotDir(dir, skip string) map[string]string {
 	m := map[string]string{}
 	ents, err := os.ReadDir(dir)
@@ -119,8 +145,17 @@ func snapshotDir(dir, skip string) map[string]string {
 		if p == skip {
 			continue
 		}
-		if fi, err := e.Info(); err == nil {
-			m[e.Name()] = fi.Mode().String()
+		if fi, err := os.Lstat(p); err == nil {
+			desc := fi.Mode().String()
+			// Directory size and mtime change whenever a test writes inside it.
+			if !fi.IsDir() {
+				desc += fmt.Sprintf(" size=%d mtime=%d", fi.Size(), fi.ModTime().UnixNano())
+			}
+			if fi.Mode()&fs.ModeSymlink != 0 {
+				tgt, _ := os.Readlink(p)
+				desc += " -> " + tgt
+			}
+			m[e.Name()] = desc
 		} else {
 			m[e.Name()] = "gone"
 		}
@@ -162,7 +197,7 @@ func snapshotTree(root string) map[string]string {
 }
 
 // compare reports every difference between two snapshots.
-func compare(what string, before, after map[string]string) []string {
+func compare(what string, before, after map[string]string, ignoreAdded bool) []string {
 	var out []string
 	for k, v := range before {
 		av, ok := after[k]
@@ -174,7 +209,7 @@ func compare(what string, before, after map[string]string) []string {
 		}
 	}
 	for k := range after {
-		if _, ok := before[k]; !ok {
+		if _, ok := before[k]; !ok && !ignoreAdded {
 			out = append(out, fmt.Sprintf("%s: added %s", what, k))
 		}
 	}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -48,7 +49,8 @@ type Entry struct {
 
 // Log is an open append-only log file.
 type Log struct {
-	f *os.File
+	mu sync.Mutex
+	f  *os.File
 }
 
 // Open creates the parent directory (0700) and opens path for append (file 0600).
@@ -65,7 +67,12 @@ func Open(path string) (*Log, error) {
 
 // Append stamps Time (UTC) when zero, writes one JSON line and syncs it.
 func (l *Log) Append(e Entry) error {
-	if l == nil || l.f == nil {
+	if l == nil {
+		return errors.New("log: closed")
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f == nil {
 		return errors.New("log: closed")
 	}
 	if e.Time.IsZero() {
@@ -88,7 +95,12 @@ func (l *Log) Append(e Entry) error {
 
 // Close closes the log. Later Appends fail.
 func (l *Log) Close() error {
-	if l == nil || l.f == nil {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f == nil {
 		return nil
 	}
 	f := l.f

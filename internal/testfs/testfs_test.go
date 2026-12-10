@@ -27,25 +27,29 @@ func TestWorldLayout(t *testing.T) {
 }
 
 func TestWorldDetectsOutsideChange(t *testing.T) {
-	// Mutate a scratch tree, never the world's own canary (its cleanup would fail the test).
-	// Created before the world so it already exists in the parent snapshot.
+	// Mutate scratch trees, never the world's own canary (its cleanup would fail the test).
+	// Created before the world so they already exist in the parent snapshot.
 	scratch := t.TempDir()
-	w := NewWorld(t)
-	parent := filepath.Dir(w.Root)
+	stray := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(scratch, "dir", "nested"), 0o755)
 	_ = os.WriteFile(filepath.Join(scratch, "canary.txt"), []byte("canary"), 0o644)
 	_ = os.WriteFile(filepath.Join(scratch, "dir", "nested", "canary.txt"), []byte("n"), 0o644)
+	strayMode := mustMode(t, stray)
+	w := NewWorld(t)
+	parent := filepath.Dir(w.Root)
 	canary := snapshotTree(scratch)
 	par := snapshotDir(parent, w.Root)
 
-	clean := func() []string {
-		return append(compare("p", par, snapshotDir(parent, w.Root)), compare("c", canary, snapshotTree(scratch))...)
+	detected := func() []string {
+		return append(compare("p", par, snapshotDir(parent, w.Root), true), compare("c", canary, snapshotTree(scratch), false)...)
 	}
-	// changes under Root are not reported
+	// changes under Root and added siblings are not reported
 	w.WriteFile("x", 3)
-	if d := clean(); len(d) != 0 {
-		t.Fatalf("inside change reported: %v", d)
+	later := t.TempDir()
+	if d := detected(); len(d) != 0 {
+		t.Fatalf("tolerated change reported: %v", d)
 	}
+	_ = later
 
 	f := filepath.Join(scratch, "canary.txt")
 	steps := []struct {
@@ -57,11 +61,12 @@ func TestWorldDetectsOutsideChange(t *testing.T) {
 		{"mtime only", func() { _ = os.Chtimes(f, time.Now(), time.Unix(1, 0)) }, nil},
 		{"delete", func() { _ = os.Remove(filepath.Join(scratch, "dir", "nested", "canary.txt")) }, nil},
 		{"add", func() { _ = os.WriteFile(filepath.Join(scratch, "dir", "new"), nil, 0o644) }, nil},
-		{"parent add", func() { _ = os.Mkdir(filepath.Join(parent, "testfs-stray"), 0o755) }, func() { _ = os.Remove(filepath.Join(parent, "testfs-stray")) }},
+		{"sibling chmod", func() { _ = os.Chmod(stray, 0o500) }, func() { _ = os.Chmod(stray, strayMode) }},
+		{"sibling removed", func() { _ = os.Remove(stray) }, func() { _ = os.Mkdir(stray, strayMode) }},
 	}
 	for _, s := range steps {
 		s.do()
-		if d := clean(); len(d) == 0 {
+		if d := detected(); len(d) == 0 {
 			t.Errorf("%s not detected", s.name)
 		}
 		if s.undo != nil {
@@ -69,6 +74,17 @@ func TestWorldDetectsOutsideChange(t *testing.T) {
 		}
 		// re-baseline for the next step
 		canary, par = snapshotTree(scratch), snapshotDir(parent, w.Root)
+	}
+}
+
+func TestWorldToleratesLaterTempDir(t *testing.T) {
+	w := NewWorld(t)
+	extra := t.TempDir()
+	if err := os.WriteFile(filepath.Join(extra, "f"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if d := w.check(); len(d) != 0 {
+		t.Fatalf("later TempDir reported: %v", d)
 	}
 }
 
@@ -81,7 +97,16 @@ func TestSnapshotDirRemoval(t *testing.T) {
 	}
 	before := snapshotDir(parent, w.Root)
 	_ = os.Remove(stray)
-	if d := compare("p", before, snapshotDir(parent, w.Root)); len(d) != 1 {
+	if d := compare("p", before, snapshotDir(parent, w.Root), true); len(d) != 1 {
 		t.Fatalf("removal diff = %v", d)
 	}
+}
+
+func mustMode(t *testing.T, p string) os.FileMode {
+	t.Helper()
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.Mode().Perm()
 }

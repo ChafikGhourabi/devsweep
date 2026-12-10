@@ -24,7 +24,7 @@ func Sample(ps []string) ([]Probe, error) {
 	for _, p := range ps {
 		p = filepath.Clean(p)
 		for {
-			fi, err := os.Lstat(p)
+			fi, err := os.Stat(p) // follows links, like statfs; a dangling link falls to its parent
 			if err == nil {
 				dev, ok := size.Device(fi)
 				if !ok {
