@@ -31,11 +31,15 @@ list into the next plans' Global Constraints or first task.
 - **Accounting order:** the age filter runs before ownership, so dropped items
   no longer consume inodes or order-dependent `measured` entries; a failure to
   read the age gives `could not check age`.
-- **Rule hygiene:** rule and config files are decoded strictly (unknown fields
-  skip the rule with a warning); invalid `risk` values are skipped; one bad
+- **Rule hygiene:** rule files are decoded strictly (unknown fields skip the
+  rule with a warning); `config.yaml` is strict too, and an unknown key, a
+  negative value or an unset `$VAR` in `ignore` is a hard error for every
+  command (including `doctor`); invalid `risk` values are skipped; one bad
   list element no longer drops a whole file.
 - **Config validation:** negative `trash_retention_days` / `stale_days` are rejected.
-- **Cancellation:** Ctrl-C stops measuring, prints `interrupted` only and exits 130.
+- **Cancellation:** Ctrl-C stops measuring, prints `interrupted` only and exits
+  130; the signal handler is released on the first Ctrl-C so a second one
+  kills, and the stale-projects walks check the context per directory.
 - **Busy checks fail closed:** `ps` errors, a missing `lsof`, and non-zero
   `lsof` with output all count as busy, with the reason. Provider busy checks
   (Android, simulators incl. Booting / Shutting Down) fail closed as well.
@@ -57,6 +61,26 @@ list into the next plans' Global Constraints or first task.
 - **Stale projects:** last activity is the newest of the last commit, the mtime
   of `.git/index` / `.git/HEAD`, and the newest file outside build folders
   (owner's decision; supersedes design spec "Resolved after builder review" item 4).
+- **Final-review fixes (plan 3a):**
+  - The path guard compares file identity (`os.SameFile`) as well as spelling,
+    so `..`, case-insensitive and firmlink (`/System/Volumes/Data`) spellings
+    of home or cloud folders are rejected; a path that contains cloud storage
+    (e.g. `~/Library`) is rejected (`contains cloud storage`); each_child
+    children are checked too, and `size.Measure`/`size.Newest` skip a cloud
+    directory by identity.
+  - A provider candidate with a clean command that loses any path (ignored or
+    unsafe) is dropped whole (`partly excluded: <id> (<path>)`); ignored
+    provider paths leave `ignored: <path>`.
+  - `inspect` shows skip reasons next to the items it prints.
+  - The VS Code busy patterns cover `/opt/visual-studio-code/code` and
+    `/VSCode-linux-x64/code`.
+  - Busy: only an `*exec.ExitError` with empty output means nothing listens;
+    any other lsof error, and empty `ps` output, is busy.
+  - Rule validation rejects negative `min_age_days`, `min_age_days` without
+    `each_child`, and static paths that are not absolute or `~`.
+  - stale-projects: `not readable` warnings in sorted order; outside-home
+    suffixes use an `abs/` prefix; provider warnings no longer repeat the
+    provider id.
 - **HOW column:** backup items read `move to trash`, items with no paths and no
   command (Docker volumes) read `export to trash`.
 
@@ -72,20 +96,25 @@ list into the next plans' Global Constraints or first task.
   pointing at a missing cloud target is not followed by the walk.
 - **AVD intermediate symlinks:** `Lstat` checks only the last component and
   `within` is lexical; resolve and re-check before acting.
-- **VS Code Linux AUR pattern:** the busy pattern misses
-  `/opt/visual-studio-code/code`, so that install fails open; add it.
 - **Backup item with a clean command:** the HOW column shows only the command
   (no trash mention); pin the precedence with a test and decide the wording
   before clean acts on it. A non-backup item with no paths and no command reads
   "delete"; decide whether that state should be rejected.
-- **Case-insensitive APFS:** `/users` vs `/Users` is not normalised by the guard.
 - **Config warnings** (`project_roots` drops) show only in `doctor`; check
   against "every drop leaves a skip reason".
-- **Slow cancel / second Ctrl-C:** `ctx` is not checked inside the ReadDir
-  batch loop, and a second Ctrl-C is swallowed (`stop()` not called on Done).
 - **Rule files ignore a second YAML document** (safer, but inconsistent).
-- **Stale-projects time:** a symlink or non-dir root returns zero time (looks
-  old); decide before clean uses it.
+- **`size.Newest` / min_age time:** a symlink or non-dir root returns zero time
+  (looks old); decide before clean uses it.
+- **Ignore matching must use every path form:** an `ignore` entry is compared
+  lexically, so a symlinked `$HOME` can miss it; match against every form
+  (cleaned, resolved, partially resolved). Reject glob and relative `ignore`
+  entries.
+- **stale-projects must not offer git-tracked `build`/`dist`/`target`:** check
+  `git check-ignore` / `git ls-files` before offering a folder.
+- **Tool clean commands must act exactly on the measured set** (a command such
+  as `docker system prune` can touch more than the paths listed).
+- **`Resolve` dedupes by cleaned path only:** symlinked parents can list the
+  same children twice; dedupe by identity.
 
 ## Later / polish
 
@@ -97,8 +126,6 @@ list into the next plans' Global Constraints or first task.
 - Symlinked rule roots are counted as the link only.
 - `OSRunner` uses `os.TempDir()` as cwd; fall back to `/tmp` if `$TMPDIR` is missing.
 - Many `empty: <id>` lines on real machines — consider collapsing or `--verbose`.
-- Document skip reasons (`not found`, `not readable`, `ignored`, `empty`,
-  `newer than N days`, `owned by <id>`) in the README's JSON section.
 - `go.mod` could drop to `go 1.26.0` (dependency floor) to widen support.
 - Linux busy patterns for Cursor (AppImage, deb) are missing.
 - A user rules file using YAML merge keys (`<<:`) is rejected by strict fields.
@@ -113,7 +140,8 @@ list into the next plans' Global Constraints or first task.
   duplicate reasons (deduped later); two rules tests assert only counts or
   prefixes; stale-projects can emit a duplicate unreadable warning (deduped by
   `addSkip`).
-- Minor cleanups: stale-projects walks twice (Newest + Measure); the risk set
+- C8: `walkNewest` (stale-projects) duplicates the walk in `size.Newest`; share one.
+- Minor cleanups: min_age walks twice (`size.Newest` + `size.Measure`); the risk set
   is a switch (use a helper); the `done` flag is not deferred (panic path);
   `yamlKeys` splits on commas manually.
 - Smaller items: timeout errors not distinguishable; literal `[` in paths is
