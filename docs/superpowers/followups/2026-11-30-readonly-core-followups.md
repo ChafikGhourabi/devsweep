@@ -86,6 +86,7 @@ list into the next plans' Global Constraints or first task.
 
 ## Must fix in plan 3b (clean)
 
+- **Firmlink parents of home:** `CheckTarget("/System/Volumes/Data")` passes on macOS, because home's ancestors are only walked lexically (`/`, `/Users`). Also compare the firmlinked forms of home's ancestors (e.g. `/System/Volumes/Data/Users`, `/System/Volumes/Data`) by identity.
 - **Re-collect and re-check after symlink resolution.** Scope checks are
   lexical; clean must re-run Collect and re-check, and never trust stored audit JSON.
 - **No-paths / no-clean items never count as deleted** (Docker volumes).
