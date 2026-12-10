@@ -56,6 +56,10 @@ Providers (Go code, in `internal/providers/`) cover tools whose state needs a re
 | `devsweep rules list [--all]` | Rules that apply to this OS (all with `--all`) and where they come from. |
 | `devsweep doctor` | OS, config and state locations, loaded rules (and skipped invalid ones), providers and the tools they use, external tools found. |
 
+Press Ctrl-C to stop a run: devsweep prints nothing, exits with code 130, and a second Ctrl-C kills it at once.
+
+`config.yaml` is read strictly. An unknown key, a negative value, or an unset `$VAR` in `ignore` is a hard error for every command, including `doctor`; fix your config after upgrading.
+
 devsweep never modifies anything you own (it only creates its own config file at `~/.config/devsweep/config.yaml`). It reads sizes, runs only read-only helper commands, and does not need Full Disk Access (protected folders are skipped).
 
 ## Sample `audit` output
@@ -88,6 +92,22 @@ not running: docker
 ```
 
 Risk levels: `safe` (regenerated automatically), `review` (check first), `backup` (may hold data you want; moves to trash and frees space only when purged).
+
+### Skip reasons
+
+Anything devsweep drops leaves a reason, shown by `audit` and `inspect` (and in `--json` under `skipped`). Items can appear next to skips. The reasons are:
+
+- `not found`, `not running`, `empty`, `ignored`, `ignored: <path>`
+- `not readable: <path>`: a folder could not be read, so its size or age is unknown
+- `newer than N days`: an `each_child` folder is too recent for `min_age_days`
+- `could not check age: <path>`: the age could not be read, so the folder is kept out
+- `owned by <id>`: another rule already owns the path
+- `duplicate id <id>`, `conflicts with provider <id>`
+- `invalid risk "<value>"`
+- `unset variable $NAME`: a path or ignore entry uses a variable that is not set
+- `unsafe path: <path> (<why>)`: the path is empty, relative, the filesystem root, your home folder, contains your home folder, is in cloud storage, or contains cloud storage
+- `partly excluded: <id> (<path>)`: a candidate with a clean command lost a path to `ignore` or the safety check, so none of it is offered
+- `error: <message>` from a provider
 
 ## Adding a rule
 
