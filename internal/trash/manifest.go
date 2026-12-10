@@ -57,32 +57,63 @@ type Manifest struct {
 	Bytes   int64       `json:"bytes"`
 	Created time.Time   `json:"created"`
 	Version string      `json:"version"`
+	// State is "pending" while the paths are being moved in and "complete"
+	// after; an empty state (older manifests) counts as complete.
+	State string `json:"state"`
 }
+
+const (
+	statePending  = "pending"
+	stateComplete = "complete"
+	manifestTmp   = ".manifest.tmp"
+)
 
 // Info is a listed entry.
 type Info struct {
 	Manifest
 	Dir     string
 	SizeNow int64
+	Pending bool // the move did not finish; restore recovers what is there
 }
 
 func noEntry(id string) error { return errors.New("no such trash entry: " + id) }
 
-// writeManifest creates dir/manifest.json (0600), failing if it exists.
+// writeManifest atomically writes dir/manifest.json (0600): a temp file in dir,
+// fsync, rename over the manifest, fsync of dir.
 func writeManifest(dir string, m Manifest) error {
 	b, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, manifestName), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	tmp := filepath.Join(dir, manifestTmp)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
 	if _, err := f.Write(append(b, '\n')); err != nil {
 		_ = f.Close()
+		_ = os.Remove(tmp)
 		return err
 	}
-	return f.Close()
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, manifestName)); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 // readManifest reads the manifest of the entry directory dir named id.
@@ -94,6 +125,9 @@ func readManifest(dir, id string) (Manifest, error) {
 	}
 	if err := json.Unmarshal(b, &m); err != nil {
 		return Manifest{}, fmt.Errorf("bad manifest in %s: %w", dir, err)
+	}
+	if m.State != "" && m.State != statePending && m.State != stateComplete {
+		return Manifest{}, fmt.Errorf("bad manifest in %s: state %q", dir, m.State)
 	}
 	if m.ID != id {
 		return Manifest{}, fmt.Errorf("bad manifest in %s: id %q", dir, m.ID)

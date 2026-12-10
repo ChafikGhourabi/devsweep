@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -39,12 +38,22 @@ func (s *Store) Purge(_ context.Context, ids []string) (int, int64, error) {
 // PurgeOlderThan purges entries created more than days days ago and returns
 // their ids.
 func (s *Store) PurgeOlderThan(_ context.Context, days int) ([]string, int64, error) {
-	if days < 0 {
-		return nil, 0, errors.New("negative days")
+	if days <= 0 {
+		return nil, 0, errors.New("older-than must be at least 1 day")
 	}
-	cutoff := s.now().Add(-time.Duration(days) * 24 * time.Hour)
+	if _, err := s.safeRoots(); err != nil {
+		return nil, 0, err
+	}
+	if days > 3_650_000 { // ten thousand years: nothing is that old, and AddDate would overflow
+		return nil, 0, nil
+	}
+	cutoff := s.now().AddDate(0, 0, -days)
+	all, err := s.entries()
+	if err != nil {
+		return nil, 0, err
+	}
 	var targets []Info
-	for _, e := range s.entries() {
+	for _, e := range all {
 		if e.Created.Before(cutoff) {
 			targets = append(targets, e)
 		}
@@ -63,7 +72,11 @@ func (s *Store) findEntryLoose(id string) (dir, root string, err error) {
 	if !idPattern.MatchString(id) {
 		return "", "", noEntry(id)
 	}
-	for _, r := range s.Roots() {
+	roots, err := s.safeRoots()
+	if err != nil {
+		return "", "", err
+	}
+	for _, r := range roots {
 		d := filepath.Join(r, id)
 		if _, err := os.Lstat(d); err == nil {
 			return d, r, nil
@@ -90,8 +103,12 @@ func (s *Store) checkIdentity(dir string) error {
 	if err != nil {
 		return err
 	}
+	roots, err := s.safeRoots()
+	if err != nil {
+		return err
+	}
 	ok := false
-	for _, r := range s.Roots() {
+	for _, r := range roots {
 		if rfi, err := os.Lstat(r); err == nil && rfi.IsDir() && os.SameFile(rfi, parent) {
 			ok = true
 			break
