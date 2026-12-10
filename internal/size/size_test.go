@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func writeFile(t *testing.T, path string, n int) {
@@ -326,5 +327,36 @@ func TestMeasureCancelled(t *testing.T) {
 	cancel()
 	if _, err := Measure(ctx, root, Options{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+func TestNewest(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now()
+	oldT, newT := now.AddDate(0, 0, -10), now.AddDate(0, 0, -1)
+	writeFile(t, filepath.Join(root, "old"), 4096)
+	writeFile(t, filepath.Join(root, "sub", "new"), 4096)
+	if err := os.Chtimes(filepath.Join(root, "old"), oldT, oldT); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(root, "sub", "new"), newT, newT); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Newest(context.Background(), root, nil, time.Time{})
+	if err != nil || !got.Equal(newT) {
+		t.Fatalf("got %v err %v want %v", got, err, newT)
+	}
+	got, err = Newest(context.Background(), root, nil, now.AddDate(0, 0, -5))
+	if err != nil || !got.After(now.AddDate(0, 0, -5)) {
+		t.Fatalf("early exit: got %v err %v", got, err)
+	}
+	got, err = Newest(context.Background(), root, []string{filepath.Join(root, "sub")}, time.Time{})
+	if err != nil || !got.Equal(oldT) {
+		t.Fatalf("skip: got %v err %v", got, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Newest(ctx, root, nil, time.Time{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel: %v", err)
 	}
 }

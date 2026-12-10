@@ -177,6 +177,26 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) (Report, error) {
 	targets = append(targets, provTargets...)
 	resolvedRules = append(resolvedRules, provRules...)
 
+	// Decide min_age first: a child that is too new must not claim paths,
+	// exclusions or inodes, so totals do not depend on target order.
+	cloud := paths.CloudDirs(env.Home)
+	aged := targets[:0]
+	for _, t := range targets {
+		if t.child && t.rule.MinAgeDays > 0 {
+			threshold := now.AddDate(0, 0, -t.rule.MinAgeDays)
+			newest, err := size.Newest(ctx, t.paths[0], cloud, threshold)
+			if cerr := ctx.Err(); cerr != nil {
+				return Report{}, cerr
+			}
+			if err == nil && newest.After(threshold) {
+				addSkip(t.rule, fmt.Sprintf("newer than %d days", t.rule.MinAgeDays))
+				continue
+			}
+		}
+		aged = append(aged, t)
+	}
+	targets = aged
+
 	// Drop each_child children that another target owns outright.
 	kept := targets[:0]
 	for _, t := range targets {
@@ -210,7 +230,7 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) (Report, error) {
 	}
 	reported = keptReported
 
-	skip := paths.CloudDirs(env.Home)
+	skip := cloud
 	seen := size.NewInodeSet()
 	measuredBy := map[string]string{}
 	var items []Item
@@ -260,11 +280,6 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) (Report, error) {
 				it.NewestMod = res.NewestMod
 			}
 			it.Unreadable = append(it.Unreadable, res.Unreadable...)
-		}
-		if t.child && t.rule.MinAgeDays > 0 &&
-			it.NewestMod.After(now.AddDate(0, 0, -t.rule.MinAgeDays)) {
-			addSkip(t.rule, fmt.Sprintf("newer than %d days", t.rule.MinAgeDays))
-			continue
 		}
 		if files == 0 && len(it.Unreadable) == 0 {
 			if owner != "" && owner != t.rule.ID {

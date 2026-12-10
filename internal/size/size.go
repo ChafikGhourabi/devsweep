@@ -298,3 +298,76 @@ func (w *walker) scan(t *total, it item) {
 		t.unreadable = append(t.unreadable, dir)
 	}
 }
+
+// Newest returns the newest regular-file mtime under root, never following
+// symlinks, never crossing filesystems and never entering skip. It returns
+// as soon as it sees an mtime after `after`; a zero `after` disables that
+// early exit and scans fully. A cancelled ctx returns ctx.Err().
+func Newest(ctx context.Context, root string, skip []string, after time.Time) (time.Time, error) {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return time.Time{}, err
+	}
+	fi, err := os.Lstat(abs)
+	if err != nil {
+		return time.Time{}, err
+	}
+	skipSet := make(map[string]struct{}, len(skip))
+	for _, p := range skip {
+		skipSet[filepath.Clean(p)] = struct{}{}
+	}
+	_, rootDev, _, _, _ := statInfo(fi)
+	var newest time.Time
+	var walk func(dir string) (bool, error)
+	walk = func(dir string) (bool, error) {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return false, nil // unreadable: measuring reports it
+		}
+		for _, e := range entries {
+			p := filepath.Join(dir, e.Name())
+			efi, lerr := os.Lstat(p)
+			if lerr != nil {
+				continue
+			}
+			if efi.IsDir() {
+				if _, skipped := skipSet[p]; skipped {
+					continue
+				}
+				if _, dev, _, _, ok := statInfo(efi); ok && dev != rootDev {
+					continue
+				}
+				done, err := walk(p)
+				if err != nil || done {
+					return done, err
+				}
+				continue
+			}
+			if efi.Mode().IsRegular() {
+				if m := efi.ModTime(); m.After(newest) {
+					newest = m
+					if !after.IsZero() && m.After(after) {
+						return true, nil
+					}
+				}
+			}
+		}
+		return false, nil
+	}
+	if !fi.IsDir() {
+		if fi.Mode().IsRegular() {
+			return fi.ModTime(), nil
+		}
+		return time.Time{}, nil
+	}
+	if _, skipped := skipSet[abs]; skipped {
+		return time.Time{}, nil
+	}
+	if _, err := walk(abs); err != nil {
+		return time.Time{}, err
+	}
+	return newest, nil
+}

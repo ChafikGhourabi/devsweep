@@ -478,3 +478,62 @@ func TestAuditUnsafeRulePathSkipped(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func ageRule(id, path string) rules.Rule {
+	r := rule(id, "x", rules.Review, path)
+	r.EachChild, r.MinAgeDays = true, 30
+	return r
+}
+
+func TestAuditAgeFilterOrderIndependent(t *testing.T) {
+	for _, order := range [][]string{{"A", "C"}, {"C", "A"}} {
+		home := t.TempDir()
+		write(t, filepath.Join(home, "a", "new", "f"), mib)
+		if err := os.MkdirAll(filepath.Join(home, "c"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(filepath.Join(home, "a", "new", "f"), filepath.Join(home, "c", "f")); err != nil {
+			t.Fatal(err)
+		}
+		byName := map[string]rules.Rule{
+			"A": ageRule("A", "~/a"),
+			"C": rule("C", "x", rules.Review, "~/c"),
+		}
+		var rs []rules.Rule
+		for _, n := range order {
+			rs = append(rs, byName[n])
+		}
+		rep := mustRun(t, rs, env(home))
+		c, ok := byID(rep, "C")
+		if !ok || !near(c.Bytes, mib) {
+			t.Fatalf("%v: C=%+v ok=%v", order, c, ok)
+		}
+		if _, ok := byID(rep, "A/new"); ok {
+			t.Fatalf("%v: A/new must not be an item", order)
+		}
+		got := skipReasons(rep, "A")
+		if len(got) != 1 || got[0] != "newer than 30 days" {
+			t.Fatalf("%v: %v", order, got)
+		}
+	}
+}
+
+func TestAuditAgeDroppedChildCountedByParent(t *testing.T) {
+	for _, order := range [][]string{{"A", "P"}, {"P", "A"}} {
+		home := t.TempDir()
+		write(t, filepath.Join(home, "p", "new", "f"), mib)
+		byName := map[string]rules.Rule{
+			"A": ageRule("A", "~/p"),
+			"P": rule("P", "x", rules.Review, "~/p"),
+		}
+		var rs []rules.Rule
+		for _, n := range order {
+			rs = append(rs, byName[n])
+		}
+		rep := mustRun(t, rs, env(home))
+		p, ok := byID(rep, "P")
+		if !ok || !near(p.Bytes, mib) {
+			t.Fatalf("%v: P=%+v ok=%v", order, p, ok)
+		}
+	}
+}
