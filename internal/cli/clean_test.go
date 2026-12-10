@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -18,16 +17,30 @@ import (
 	"github.com/ChafikGhourabi/devsweep/internal/clean"
 	"github.com/ChafikGhourabi/devsweep/internal/config"
 	"github.com/ChafikGhourabi/devsweep/internal/execx"
+	"github.com/ChafikGhourabi/devsweep/internal/format"
 	"github.com/ChafikGhourabi/devsweep/internal/lock"
 	"github.com/ChafikGhourabi/devsweep/internal/paths"
 	"github.com/ChafikGhourabi/devsweep/internal/rules"
 	"github.com/ChafikGhourabi/devsweep/internal/runlog"
+	"github.com/ChafikGhourabi/devsweep/internal/size"
 	"github.com/ChafikGhourabi/devsweep/internal/testfs"
 	"github.com/ChafikGhourabi/devsweep/internal/trash"
 )
 
 func rule(id string, risk rules.Risk, rel string) rules.Rule {
 	return rules.Rule{ID: id, Name: "Item " + id, Category: "test", Risk: risk, Paths: []rules.PathSpec{{Path: "~/" + rel}}}
+}
+
+// itemBytes measures rel under home the way the audit does, so expected
+// sizes hold on any filesystem (ext4 counts a directory's own block, APFS
+// does not).
+func itemBytes(t *testing.T, w *testfs.World, rel string) int64 {
+	t.Helper()
+	r, err := size.Measure(context.Background(), filepath.Join(w.Home, rel), size.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.Bytes
 }
 
 // cleanWorld builds a World whose home holds 1 MiB under each rule's path.
@@ -135,8 +148,9 @@ func TestCleanNoTerminalExit1(t *testing.T) {
 func TestCleanDryRunPrintsPlanAndChangesNothing(t *testing.T) {
 	w, deps := cleanWorld(t, threeRules()...)
 	before := w.Tree(w.Home)
+	total := itemBytes(t, w, "c/aa") + itemBytes(t, w, "c/bb") + itemBytes(t, w, "c/cc")
 	r := runC(t, deps, "", false, "clean", "--dry-run")
-	if r.code != 0 || !strings.Contains(r.out, "Item aa") || !strings.Contains(r.out, "frees ~3.1 MB now · ~0 B to trash") {
+	if r.code != 0 || !strings.Contains(r.out, "Item aa") || !strings.Contains(r.out, "frees "+format.Bytes(total)+" now · ~0 B to trash") {
 		t.Fatalf("code=%d out=%q errs=%q", r.code, r.out, r.errs)
 	}
 	if got := w.Tree(w.Home); strings.Join(got, ",") != strings.Join(before, ",") {
@@ -203,22 +217,24 @@ func sortedJoinKeys(m map[string]any) string {
 
 func TestCleanConfirmYes(t *testing.T) {
 	w, deps := cleanWorld(t, threeRules()...)
+	one := itemBytes(t, w, "c/aa")
+	total := one + itemBytes(t, w, "c/bb") + itemBytes(t, w, "c/cc")
 	r := runC(t, deps, "y\n", true, "clean")
 	if r.code != 0 {
 		t.Fatalf("code=%d out=%q errs=%q", r.code, r.out, r.errs)
 	}
-	if !regexp.MustCompile(`Clean 3 items, ~3\.1 MB\? \[y/N\]`).MatchString(r.out) {
+	if !strings.Contains(r.out, "Clean 3 items, "+format.Bytes(total)+"? [y/N]") {
 		t.Errorf("prompt: %q", r.out)
 	}
 	for _, n := range []string{"aa", "bb", "cc"} {
 		if exists(filepath.Join(w.Home, "c", n)) {
 			t.Errorf("%s still there", n)
 		}
-		if !strings.Contains(r.out, "done Item "+n+"  frees ~1.0 MB") {
+		if !strings.Contains(r.out, "done Item "+n+"  frees "+format.Bytes(one)) {
 			t.Errorf("no done line for %s: %s", n, r.out)
 		}
 	}
-	if !strings.Contains(r.out, "done 3 · partial 0 · skipped 0 · failed 0") || !strings.Contains(r.out, "estimated ~3.1 MB · actually freed ") {
+	if !strings.Contains(r.out, "done 3 · partial 0 · skipped 0 · failed 0") || !strings.Contains(r.out, "estimated "+format.Bytes(total)+" · actually freed ") {
 		t.Errorf("summary: %s", r.out)
 	}
 }
@@ -253,6 +269,7 @@ func planOrder(t *testing.T, deps Deps) []string {
 func TestCleanInteractive(t *testing.T) {
 	w, deps := cleanWorld(t, threeRules()...)
 	order := planOrder(t, deps)
+	one := format.Bytes(itemBytes(t, w, "c/aa"))
 	r := runC(t, deps, "y\nn\nq\n", true, "clean", "-i")
 	if r.code != 0 {
 		t.Fatalf("code=%d out=%q errs=%q", r.code, r.out, r.errs)
@@ -261,7 +278,7 @@ func TestCleanInteractive(t *testing.T) {
 	if exists(dir(order[0])) || !exists(dir(order[1])) || !exists(dir(order[2])) {
 		t.Errorf("wrong files left for order %v", order)
 	}
-	if !strings.Contains(r.out, "Item "+order[0]+" (~1.0 MB, delete)? [y/N/q]") || !strings.Contains(r.out, "Item "+order[2]+" (~1.0 MB, delete)? [y/N/q]") {
+	if !strings.Contains(r.out, "Item "+order[0]+" ("+one+", delete)? [y/N/q]") || !strings.Contains(r.out, "Item "+order[2]+" ("+one+", delete)? [y/N/q]") {
 		t.Errorf("prompts: %s", r.out)
 	}
 	if strings.Contains(r.out, "Clean 3 items") {
@@ -328,6 +345,7 @@ func TestCleanNoTerminalNamedBackupRefuses(t *testing.T) {
 
 func TestCleanNamedBackupGoesToTrash(t *testing.T) {
 	w, deps := cleanWorld(t, rule("bk", rules.Backup, "c/bk"))
+	bk := format.Bytes(itemBytes(t, w, "c/bk"))
 	r := runC(t, deps, "y\n", true, "clean", "bk")
 	if r.code != 0 {
 		t.Fatalf("code=%d out=%q errs=%q", r.code, r.out, r.errs)
@@ -339,7 +357,7 @@ func TestCleanNamedBackupGoesToTrash(t *testing.T) {
 	if len(ents) != 1 {
 		t.Fatalf("manifests: %v", ents)
 	}
-	if !strings.Contains(r.out, "trashed Item bk  entry ") || !strings.Contains(r.out, "moved to trash ~1.0 MB") || !strings.Contains(r.out, "estimated ~0 B") {
+	if !strings.Contains(r.out, "trashed Item bk  entry ") || !strings.Contains(r.out, "moved to trash "+bk) || !strings.Contains(r.out, "estimated ~0 B") {
 		t.Errorf("summary: %s", r.out)
 	}
 }
@@ -571,6 +589,7 @@ func TestCleanSummaryAndJSONCounts(t *testing.T) {
 
 func TestCleanWritesLog(t *testing.T) {
 	w, deps := cleanWorld(t, threeRules()...)
+	want := itemBytes(t, w, "c/aa")
 	if r := runC(t, deps, "", false, "clean", "--yes"); r.code != 0 {
 		t.Fatalf("code=%d", r.code)
 	}
@@ -591,7 +610,7 @@ func TestCleanWritesLog(t *testing.T) {
 			Paths       []string
 			Bytes       int64
 		}
-		if err := json.Unmarshal([]byte(l), &e); err != nil || e.Run == "" || len(e.Paths) == 0 || e.Bytes != 1<<20 {
+		if err := json.Unmarshal([]byte(l), &e); err != nil || e.Run == "" || len(e.Paths) == 0 || e.Bytes != want {
 			t.Fatalf("bad line %q: %v", l, err)
 		}
 		switch e.Result {
@@ -802,8 +821,9 @@ func TestCleanJSONPurgeNoticeOnStderr(t *testing.T) {
 
 func TestCleanInteractiveNamedBackup(t *testing.T) {
 	w, deps := cleanWorld(t, rule("bk", rules.Backup, "c/bk"))
+	bk := format.Bytes(itemBytes(t, w, "c/bk"))
 	r := runC(t, deps, "y\n", true, "clean", "-i", "bk")
-	if r.code != 0 || !strings.Contains(r.out, "Clean Item bk (~1.0 MB, move to trash)? [y/N/q]") || exists(filepath.Join(w.Home, "c/bk")) {
+	if r.code != 0 || !strings.Contains(r.out, "Clean Item bk ("+bk+", move to trash)? [y/N/q]") || exists(filepath.Join(w.Home, "c/bk")) {
 		t.Fatalf("code=%d out=%q", r.code, r.out)
 	}
 	if m, _ := filepath.Glob(filepath.Join(w.State, "trash", "*", "manifest.json")); len(m) != 1 {
