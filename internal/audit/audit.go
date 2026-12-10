@@ -8,8 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/ChafikGhourabi/devsweep/internal/execx"
@@ -67,6 +67,14 @@ type Item struct {
 	BusyReason string     `json:"busy_reason"`
 	Notes      string     `json:"notes"`
 	Unreadable []string   `json:"unreadable"`
+	// Exclude lists paths under Paths that clean must never remove: ignored
+	// folders, other targets' paths and cloud folders, each spelled as a
+	// lexical descendant of the Paths entry that contains it.
+	Exclude []string `json:"exclude"`
+	// Targets and Scope are the provider's own identifiers for what to act
+	// on; both are empty for rules.
+	Targets []string `json:"targets"`
+	Scope   string   `json:"scope"`
 }
 
 // Skip is a reason a rule, provider or path was dropped; it may appear
@@ -90,6 +98,9 @@ type target struct {
 	name  string
 	paths []string
 	child bool
+
+	targets []string
+	scope   string
 
 	busy       bool // set by providers; rules are checked via BusyChecker
 	busyReason string
@@ -150,7 +161,7 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) (Report, error) {
 		}
 		var ps []rules.Resolved
 		for _, p := range resolved {
-			if !ignored(p.Path, env.Ignore) {
+			if !paths.Ignored(p.Path, env.Ignore) {
 				ps = append(ps, p)
 			}
 		}
@@ -177,11 +188,18 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) (Report, error) {
 				continue
 			}
 			for _, e := range entries {
+				cp := filepath.Join(p.Path, e.Name())
 				if !e.IsDir() {
+					// A symlinked directory is never a target, but its age
+					// cannot be checked, so say so when min_age applies.
+					if r.MinAgeDays > 0 && e.Type()&fs.ModeSymlink != 0 {
+						if fi, serr := os.Stat(cp); serr == nil && fi.IsDir() && !paths.Ignored(cp, env.Ignore) {
+							addSkip(r, "could not check age: "+cp)
+						}
+					}
 					continue
 				}
-				cp := filepath.Join(p.Path, e.Name())
-				if ignored(cp, env.Ignore) {
+				if paths.Ignored(cp, env.Ignore) {
 					continue
 				}
 				if err := paths.CheckTarget(cp, env.Home); err != nil {
@@ -269,31 +287,31 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) (Report, error) {
 	for i, t := range targets {
 		it := Item{
 			ID: t.id, RuleID: t.rule.ID, Name: t.name, Category: t.rule.Category,
-			Risk: t.rule.Risk, Paths: t.paths, Clean: orEmpty(t.rule.Clean.Command), Notes: t.rule.Notes,
+			Risk: t.rule.Risk, Clean: orEmpty(t.rule.Clean.Command), Notes: t.rule.Notes,
 			Busy: t.busy, BusyReason: t.busyReason, Unreadable: []string{},
+			Paths: []string{}, Exclude: []string{}, Targets: orEmpty(t.targets), Scope: t.scope,
 		}
 		owner := ""
 		var files int64 // content check: an empty dir still has allocated blocks on ext4
+		exclSeen := map[string]bool{}
 		for _, p := range t.paths {
 			if o, dup := measuredBy[p]; dup {
 				owner = o // same path already owned by an earlier target: first wins
 				continue
 			}
 			measuredBy[p] = t.rule.ID
-			var excl []string
-			for _, ip := range env.Ignore {
-				if ip = filepath.Clean(ip); strictDescendant(ip, p) {
-					excl = append(excl, ip)
+			it.Paths = append(it.Paths, p)
+			var others []string
+			for j, o := range targets {
+				if j != i {
+					others = append(others, o.paths...)
 				}
 			}
-			for j, o := range targets {
-				if j == i {
-					continue
-				}
-				for _, op := range o.paths {
-					if strictDescendant(op, p) {
-						excl = append(excl, op)
-					}
+			excl := exclusions(p, env.Ignore, others, cloud)
+			for _, e := range excl {
+				if !exclSeen[e] {
+					exclSeen[e] = true
+					it.Exclude = append(it.Exclude, e)
 				}
 			}
 			res, err := size.Measure(ctx, p, size.Options{Exclude: excl, Skip: skip, Seen: seen})
@@ -311,6 +329,7 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) (Report, error) {
 			}
 			it.Unreadable = append(it.Unreadable, res.Unreadable...)
 		}
+		sort.Strings(it.Exclude)
 		if files == 0 && len(it.Unreadable) == 0 {
 			if owner != "" && owner != t.rule.ID {
 				addSkip(t.rule, "owned by "+owner)
@@ -368,18 +387,20 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) (Report, error) {
 	return rep, nil
 }
 
-func strictDescendant(p, parent string) bool {
-	return p != parent && strings.HasPrefix(p, parent+string(filepath.Separator))
-}
-
-func ignored(p string, ign []string) bool {
-	for _, i := range ign {
-		i = filepath.Clean(i)
-		if p == i || strings.HasPrefix(p, i+string(filepath.Separator)) {
-			return true
+// exclusions returns every candidate that lies strictly under p in any
+// symlink form, each spelled as a lexical descendant of p.
+func exclusions(p string, candidates ...[]string) []string {
+	var out []string
+	for _, list := range candidates {
+		for _, c := range list {
+			if rel, ok := paths.Under(c, p); ok && rel != "." {
+				if e := filepath.Join(p, rel); !slices.Contains(out, e) {
+					out = append(out, e)
+				}
+			}
 		}
 	}
-	return false
+	return out
 }
 
 func orEmpty(s []string) []string {

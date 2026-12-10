@@ -429,3 +429,15 @@ func TestMeasureSkipBySameFile(t *testing.T) {
 		t.Fatalf("newest = %v, %v", newest, err)
 	}
 }
+
+func TestNewestSymlinkRootIncomplete(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "real", "f"), 4096)
+	link := filepath.Join(root, "lnk")
+	if err := os.Symlink(filepath.Join(root, "real"), link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Newest(context.Background(), link, nil, time.Time{}); !errors.Is(err, ErrIncomplete) {
+		t.Fatalf("err %v", err)
+	}
+}

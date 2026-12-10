@@ -37,6 +37,10 @@ type Candidate struct {
 	Notes      string
 	Busy       bool
 	BusyReason string
+	// Targets are provider-specific identifiers clean may filter on; Scope
+	// is an opaque provider-specific scope ("" means home).
+	Targets []string
+	Scope   string
 }
 
 // Provider finds candidates by asking a tool or reading structured state.
@@ -100,18 +104,27 @@ func collectProviders(ctx context.Context, env Env, addSkip func(rules.Rule, str
 				addSkip(base, fmt.Sprintf("invalid risk %q", string(c.Risk)))
 				continue
 			}
+			id := info.ID + "/" + c.Suffix
 			r := base
+			if c.Risk == rules.Backup && len(c.Clean) > 0 {
+				addSkip(r, "invalid: backup with a clean command")
+				continue
+			}
 			r.Risk, r.Notes = c.Risk, c.Notes
 			r.Clean.Command = c.Clean
-			id := info.ID + "/" + c.Suffix
 			if len(c.Paths) == 0 {
 				if c.Bytes <= 0 {
+					continue
+				}
+				if len(c.Clean) == 0 && c.Risk != rules.Backup {
+					addSkip(r, "nothing to clean")
 					continue
 				}
 				reported = append(reported, Item{
 					ID: id, RuleID: info.ID, Name: c.Name, Category: info.Category, Risk: c.Risk,
 					Paths: []string{}, Bytes: c.Bytes, NewestMod: c.NewestMod, Clean: orEmpty(c.Clean),
 					Busy: c.Busy, BusyReason: c.BusyReason, Notes: c.Notes, Unreadable: []string{},
+					Exclude: []string{}, Targets: orEmpty(c.Targets), Scope: c.Scope,
 				})
 				continue
 			}
@@ -125,7 +138,7 @@ func collectProviders(ctx context.Context, env Env, addSkip func(rules.Rule, str
 					}
 					continue
 				}
-				if ignored(path, env.Ignore) {
+				if paths.Ignored(path, env.Ignore) {
 					addSkip(r, "ignored: "+path)
 					if firstDropped == "" {
 						firstDropped = path
@@ -143,8 +156,51 @@ func collectProviders(ctx context.Context, env Env, addSkip func(rules.Rule, str
 			if len(ps) == 0 {
 				continue
 			}
-			ts = append(ts, target{rule: r, id: id, name: c.Name, paths: ps, busy: c.Busy, busyReason: c.BusyReason})
+			ts = append(ts, target{rule: r, id: id, name: c.Name, paths: ps, busy: c.Busy, busyReason: c.BusyReason, targets: c.Targets, scope: c.Scope})
 		}
 	}
 	return ts, reported, rs
+}
+
+// ErrGone is returned by a Rechecker when the item no longer exists.
+var ErrGone = errors.New("no longer present")
+
+// Recheck is a fresh look at one item, taken just before acting on it.
+// Targets nil means "no target filtering".
+type Recheck struct {
+	Busy       bool
+	BusyReason string
+	Targets    []string
+}
+
+// Rechecker is optionally implemented by a Provider to re-read one item.
+type Rechecker interface {
+	Recheck(ctx context.Context, env Env, it Item) (Recheck, error)
+}
+
+// RecheckByCollect re-runs p.Collect and looks for it.ID. Targets are the
+// item's targets still present in the fresh candidate; an item without
+// targets gets nil. It returns ErrGone when the candidate is absent.
+func RecheckByCollect(ctx context.Context, env Env, p Provider, it Item) (Recheck, error) {
+	cands, err := p.Collect(ctx, env)
+	if err != nil {
+		return Recheck{}, err
+	}
+	prefix := p.Info().ID + "/"
+	for _, c := range cands {
+		if prefix+c.Suffix != it.ID {
+			continue
+		}
+		rc := Recheck{Busy: c.Busy, BusyReason: c.BusyReason}
+		if len(it.Targets) > 0 {
+			rc.Targets = []string{}
+			for _, t := range it.Targets {
+				if slices.Contains(c.Targets, t) {
+					rc.Targets = append(rc.Targets, t)
+				}
+			}
+		}
+		return rc, nil
+	}
+	return Recheck{}, ErrGone
 }

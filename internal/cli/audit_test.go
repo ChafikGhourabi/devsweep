@@ -317,11 +317,14 @@ func TestJSONContractSnakeCase(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.Items) != 1 {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	for _, k := range []string{"paths", "clean", "unreadable"} {
+	for _, k := range []string{"paths", "clean", "unreadable", "exclude", "targets"} {
 		v, ok := rep.Items[0][k].([]any)
 		if !ok || (k != "paths" && len(v) != 0) {
 			t.Errorf("%s should be an array, got %#v", k, rep.Items[0][k])
 		}
+	}
+	if sc, ok := rep.Items[0]["scope"].(string); !ok || sc != "" {
+		t.Errorf("scope should be an empty string, got %#v", rep.Items[0]["scope"])
 	}
 }
 
