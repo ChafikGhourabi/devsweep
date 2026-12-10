@@ -116,3 +116,19 @@ func TestLoadAliasToKnownKey(t *testing.T) {
 		t.Fatalf("%+v %v", c, err)
 	}
 }
+
+func TestLoadAllowsTrailingSeparator(t *testing.T) {
+	for _, content := range []string{"stale_days: 5\n---\n", "stale_days: 5\n---\n# c\n"} {
+		c, err := Load(writeCfg(t, content))
+		if err != nil || c.StaleDays != 5 {
+			t.Fatalf("%q: %+v %v", content, c, err)
+		}
+	}
+}
+
+func TestLoadRejectsSecondDocumentAfterEmpty(t *testing.T) {
+	_, err := Load(writeCfg(t, "stale_days: 5\n---\n---\nignored: [x]\n"))
+	if err == nil || !strings.HasSuffix(err.Error(), "only one YAML document is allowed") {
+		t.Fatalf("err = %v", err)
+	}
+}

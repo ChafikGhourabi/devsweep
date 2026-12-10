@@ -64,9 +64,15 @@ func Load(d paths.Dirs) (Config, error) {
 	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
 		return Config{}, fmt.Errorf("parse %s: %w", file, err)
 	}
-	var extra yaml.Node
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return Config{}, fmt.Errorf("%s: only one YAML document is allowed", file)
+	for {
+		var extra yaml.Node
+		err := dec.Decode(&extra)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil || !emptyDoc(&extra) {
+			return Config{}, fmt.Errorf("%s: only one YAML document is allowed", file)
+		}
 	}
 	if c.TrashRetentionDays < 0 {
 		return Config{}, fmt.Errorf("%s: trash_retention_days must not be negative", file)
@@ -89,4 +95,19 @@ func (c Config) EffectiveRulesDir(d paths.Dirs) string {
 		return c.RulesDir
 	}
 	return filepath.Join(d.Config, "rules")
+}
+
+// emptyDoc reports whether n is an empty document (no content, or only a null
+// scalar with no text), as left by a trailing "---".
+func emptyDoc(n *yaml.Node) bool {
+	if n.Kind == 0 {
+		return true
+	}
+	if n.Kind == yaml.DocumentNode {
+		if len(n.Content) == 0 {
+			return true
+		}
+		n = n.Content[0]
+	}
+	return n.Kind == yaml.ScalarNode && n.Value == "" && n.Tag == "!!null"
 }
