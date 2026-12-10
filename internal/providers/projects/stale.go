@@ -334,7 +334,10 @@ func walkNewest(ctx context.Context, dir string, threshold time.Time) (newest ti
 // ancestor up to the filesystem root.
 func inRepo(dir string) bool {
 	for d := filepath.Clean(dir); ; {
-		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
+		// Only a definite "does not exist" means no .git here; any other
+		// answer (EACCES, EIO, ...) is unknown, so assume a repo and let the
+		// git check decide.
+		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil || !errors.Is(err, fs.ErrNotExist) {
 			return true
 		}
 		parent := filepath.Dir(d)

@@ -684,3 +684,12 @@ func TestStaleGitFailureNotOffered(t *testing.T) {
 		t.Fatalf("reasons %v, want %q", reasons, want)
 	}
 }
+
+// An unreadable .git check (anything but "does not exist") must count as being
+// in a repo, so the git ls-files check decides and fails closed.
+func TestInRepoLstatErrorFailsClosed(t *testing.T) {
+	d := filepath.Join(tmp(t), strings.Repeat("a", 300)) // ENAMETOOLONG on <d>/.git
+	if !inRepo(d) {
+		t.Fatal("an Lstat error other than not-exist must report in-repo")
+	}
+}
