@@ -85,9 +85,12 @@ func checkPath(p, scope, home string, protected, exclude []string) (Checked, err
 	c.Resolved = r
 	c.Exclude = make([]string, 0, len(exclude))
 	for _, e := range exclude {
+		if _, under := paths.Under(e, p); !under {
+			continue // belongs to another path of the item
+		}
 		re, ok := rebase(e, p, r)
 		if !ok {
-			return Checked{}, fmt.Errorf("unsafe path: %s (exclusion %s is not under it)", r, e)
+			return Checked{}, fmt.Errorf("unsafe path: %s (exclusion %s cannot be rebased)", r, e)
 		}
 		c.Exclude = append(c.Exclude, re)
 	}

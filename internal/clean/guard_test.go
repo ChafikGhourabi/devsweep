@@ -132,3 +132,19 @@ func TestCheckPathsRebasesExclude(t *testing.T) {
 		t.Fatalf("got %+v", got[0])
 	}
 }
+
+func TestCheckPathsMultiPathExclusion(t *testing.T) {
+	w := testfs.NewWorld(t)
+	a := mk(t, filepath.Join(w.Home, "a"))
+	b := mk(t, filepath.Join(w.Home, "b"))
+	mk(t, filepath.Join(b, "keep"))
+	it := audit.Item{Paths: []string{a, b}, Exclude: []string{filepath.Join(b, "keep")}}
+	got, err := CheckPaths(it, w.Home, nil)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	rb, _ := filepath.EvalSymlinks(b)
+	if len(got[0].Exclude) != 0 || !slices.Equal(got[1].Exclude, []string{filepath.Join(rb, "keep")}) {
+		t.Fatalf("got %+v", got)
+	}
+}

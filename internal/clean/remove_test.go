@@ -3,9 +3,9 @@ package clean
 import (
 	"io/fs"
 	"os"
-	"os/user"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ChafikGhourabi/devsweep/internal/size"
@@ -128,7 +128,7 @@ func TestRemoveReadOnlyDirs(t *testing.T) {
 }
 
 func TestRemovePartialError(t *testing.T) {
-	if u, err := user.Current(); err == nil && u.Uid == "0" {
+	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory modes")
 	}
 	w := testfs.NewWorld(t)
@@ -147,5 +147,121 @@ func TestRemovePartialError(t *testing.T) {
 	}
 	if got := w.Tree(p); len(got) != 0 {
 		t.Fatalf("tree = %v", got)
+	}
+}
+
+func rootless(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory modes")
+	}
+}
+
+func TestRemoveSwapMidWalk(t *testing.T) {
+	for _, name := range []string{"symlink", "otherdir"} {
+		t.Run(name, func(t *testing.T) {
+			w := testfs.NewWorld(t)
+			w.WriteFile("c/sub/f", 1)
+			w.WriteFile("c/z", 1)
+			p := resolved(t, filepath.Join(w.Home, "c"))
+			sub := filepath.Join(p, "sub")
+			beforeDescend = func(path string) {
+				if path != sub {
+					return
+				}
+				if err := os.Rename(sub, sub+"-aside"); err != nil {
+					t.Error(err)
+				}
+				if name == "symlink" {
+					w.Symlink(filepath.Join(w.Canary, "dir"), sub)
+				} else {
+					w.WriteFile("c/sub/new", 1)
+				}
+			}
+			t.Cleanup(func() { beforeDescend = nil })
+			r := Remove(Checked{Path: p, Resolved: p}, RemoveOptions{Allow: []string{resolved(t, w.Home)}})
+			if r.Err == nil || !strings.Contains(r.Err.Error(), "changed during removal") || r.Kept < 1 {
+				t.Fatalf("%+v", r)
+			}
+			if !exists(filepath.Join(w.Canary, "dir", "nested", "canary.txt")) {
+				t.Fatal("canary lost")
+			}
+			if name == "otherdir" && !exists(filepath.Join(sub, "new")) {
+				t.Fatal("descended into swapped dir")
+			}
+		})
+	}
+}
+
+func TestRemoveRestoresKeptReadOnlyDir(t *testing.T) {
+	rootless(t)
+	w := testfs.NewWorld(t)
+	w.WriteFile("c/ro/keep", 1)
+	w.WriteFile("c/ro/drop", 1)
+	ro := filepath.Join(w.Home, "c", "ro")
+	if err := os.Chmod(ro, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(ro, 0o700) })
+	p := resolved(t, filepath.Join(w.Home, "c"))
+	c := Checked{Path: p, Resolved: p, Exclude: []string{filepath.Join(p, "ro", "keep")}}
+	r := Remove(c, RemoveOptions{Allow: []string{resolved(t, w.Home)}})
+	if r.Err != nil {
+		t.Fatalf("%+v", r)
+	}
+	fi, err := os.Stat(ro)
+	if err != nil || fi.Mode().Perm() != 0o555 {
+		t.Fatalf("mode = %v, %v", fi, err)
+	}
+	if !exists(filepath.Join(ro, "keep")) || exists(filepath.Join(ro, "drop")) {
+		t.Fatalf("tree = %v", w.Tree(p))
+	}
+}
+
+func TestRemoveMidTreeError(t *testing.T) {
+	rootless(t)
+	w := testfs.NewWorld(t)
+	w.WriteFile("c/a", 1)
+	w.WriteFile("c/mid/f", 1)
+	w.WriteFile("c/z/f", 1)
+	p := resolved(t, filepath.Join(w.Home, "c"))
+	mid := filepath.Join(p, "mid")
+	// mid is swapped for a different directory just before it is opened
+	beforeDescend = func(path string) {
+		if path == mid {
+			_ = os.Rename(mid, mid+"-aside")
+			_ = os.Mkdir(mid, 0o755)
+		}
+	}
+	t.Cleanup(func() { beforeDescend = nil })
+	r := Remove(Checked{Path: p, Resolved: p}, RemoveOptions{Allow: []string{resolved(t, w.Home)}})
+	if r.Err == nil || r.Kept < 1 {
+		t.Fatalf("%+v", r)
+	}
+	if exists(filepath.Join(p, "a")) || exists(filepath.Join(p, "z")) {
+		t.Fatalf("siblings kept: %v", w.Tree(p))
+	}
+}
+
+func TestRemoveDeviceFailsClosed(t *testing.T) {
+	w := testfs.NewWorld(t)
+	w.WriteFile("c/f", 1)
+	p := resolved(t, filepath.Join(w.Home, "c"))
+	allow := []string{resolved(t, w.Home)}
+	unreadable := func(fs.FileInfo) (uint64, bool) { return 0, false }
+	r := Remove(Checked{Path: p, Resolved: p}, RemoveOptions{Device: unreadable, Allow: allow})
+	if r.Err == nil || !strings.Contains(r.Err.Error(), "could not check device: "+p) || r.Kept != 1 || !exists(p) {
+		t.Fatalf("%+v", r)
+	}
+	mount := func(fi fs.FileInfo) (uint64, bool) {
+		d, ok := size.Device(fi)
+		if fi.Name() == "c" {
+			d++
+		}
+		return d, ok
+	}
+	r = Remove(Checked{Path: p, Resolved: p}, RemoveOptions{Device: mount, Allow: allow})
+	if r.Err == nil || !strings.Contains(r.Err.Error(), "is a mount point: "+p) || r.Kept != 1 || !exists(filepath.Join(p, "f")) {
+		t.Fatalf("%+v", r)
 	}
 }
