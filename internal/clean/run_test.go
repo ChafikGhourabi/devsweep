@@ -441,9 +441,7 @@ func TestRunPartialRemove(t *testing.T) {
 	r := newRig(t)
 	r.w.WriteFile("c/sub/f", 10)
 	r.w.WriteFile("c/other", 10)
-	sub := filepath.Join(r.w.Home, "c", "sub")
-	// an entry that stays: swap nothing; make c itself undeletable by locking home
-	_ = sub
+	// make c itself undeletable by locking home
 	p := filepath.Join(r.w.Home, "c")
 	if err := os.Chmod(r.w.Home, 0o555); err != nil {
 		t.Fatal(err)
