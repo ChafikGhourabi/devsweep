@@ -110,17 +110,21 @@ devsweep trash purge [--older-than <N>d] [--yes]
 
 1. Take an exclusive lock (`<state>/lock`, `flock`); if held → exit 1
    (`another devsweep clean is running`).
-2. Auto-purge expired trash (§7) unless `auto_purge: false` or `--dry-run`.
-3. Fresh `audit.Run` (same rules, providers, config, ignore).
-4. Select: by IDs, else by level. Exclude, with a reason shown in the plan:
+2. Fresh `audit.Run` (same rules, providers, config, ignore).
+3. Select: by IDs, else by level. Exclude, with a reason shown in the plan:
    busy items, items with unreadable paths (`has unreadable folders`), items
    with nothing to run (§3), `backup` items not named.
-5. Print the plan (each item: risk, name, estimate, HOW) and the totals
+4. Checks that exit 1: unknown ID, a named `backup` item with `--yes` or
+   without a terminal (refused). All of them run before anything is purged or
+   touched.
+5. Auto-purge expired trash (§7) unless `auto_purge: false` or `--dry-run`;
+   every purged entry is logged (`purge`).
+6. Print the plan (each item: risk, name, estimate, HOW) and the totals
    (`frees ~X now · Y to trash`), then confirm (A, `-i` or `--yes`).
-6. For each confirmed item, in plan order: **re-check** (§4), then run its one
+7. For each confirmed item, in plan order: **re-check** (§4), then run its one
    action (§3), log it, print one result line.
-7. Measure free space after; print the summary (done / skipped / failed,
-   estimated vs actually freed, moved to trash).
+8. Measure free space after; print the summary (done / partial / skipped /
+   failed, estimated vs actually freed, moved to trash).
 
 Ctrl-C: the item in progress finishes or rolls back (§5), no further item
 starts, the summary prints, exit 130.
@@ -167,8 +171,9 @@ Immediately before each action (not at plan time):
 **Delete the measured set only.** `audit.Item` gains `Exclude []string`
 (JSON `exclude`): the paths inside the item's paths that the audit did not
 count (owned by another item, ignored, cloud). Delete:
-- no exclusions under a path → remove the whole path (`os.RemoveAll`, which
-  removes symlinks themselves and never follows them);
+- no exclusions under a path → remove the whole path with the same walker
+  (never `os.RemoveAll`, which would descend into mount points; symlinks are
+  removed as links and never followed);
 - exclusions under it → walk it, remove everything that is not an excluded
   path or an ancestor of one; keep the excluded subtrees and their ancestor
   directories;
@@ -261,9 +266,10 @@ the estimate. Trash moves count as `moved to trash`, never as freed.
    `/out` (custom `XDG_STATE_HOME`, external-volume trash), the export fails
    at verify; the message names the likely cause (`the Docker VM may not share
    <dir>`). No up-front detection.
-2. **Docker prune race:** unused images, dangling images and stopped
-   containers are removed **by explicit ID** (`docker image rm <ids>`,
-   `docker rm <ids>`), so nothing created after the audit is touched. The
+2. **Docker prune race:** dangling images and stopped containers are removed
+   **by explicit ID** (`docker image rm <ids>`, `docker rm <ids>`); unused
+   images are removed **by `repository:tag`** (an image with several tags
+   cannot be removed by ID without force), so nothing created after the audit is touched. The
    Docker provider's candidates carry those IDs (a `Targets []string` field on
    `audit.Candidate`/`audit.Item`, JSON `targets`), and the re-check confirms
    each ID still exists and is still unused (gone or now used → dropped from
