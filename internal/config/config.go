@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -16,11 +18,14 @@ import (
 
 // Config is the user configuration.
 type Config struct {
-	ProjectRoots       []string `yaml:"project_roots"`
-	TrashRetentionDays int      `yaml:"trash_retention_days"`
-	StaleDays          int      `yaml:"stale_days"`
-	RulesDir           string   `yaml:"rules_dir"`
-	Ignore             []string `yaml:"ignore"`
+	ProjectRoots       []string      `yaml:"project_roots"`
+	TrashRetentionDays int           `yaml:"trash_retention_days"`
+	StaleDays          int           `yaml:"stale_days"`
+	RulesDir           string        `yaml:"rules_dir"`
+	Ignore             []string      `yaml:"ignore"`
+	AutoPurge          bool          `yaml:"auto_purge"`
+	CleanTimeout       time.Duration `yaml:"-"`
+	CleanTimeoutText   string        `yaml:"clean_timeout"`
 }
 
 const defaultFile = `# devsweep configuration
@@ -37,8 +42,14 @@ stale_days: 90
 # Directory with custom rule files. Empty means <config dir>/rules.
 rules_dir: ""
 
-# Paths or patterns to ignore.
+# Paths to ignore: absolute, or starting with ~ or $VAR. No wildcards.
 ignore: []
+
+# Purge expired trash entries automatically when clean runs.
+auto_purge: true
+
+# Longest a single clean command may run (a Go duration such as 30m).
+clean_timeout: 30m
 `
 
 // Load reads config.yaml in d.Config, creating a commented default if absent.
@@ -57,7 +68,7 @@ func Load(d paths.Dirs) (Config, error) {
 	} else if err != nil {
 		return Config{}, fmt.Errorf("read config: %w", err)
 	}
-	var c Config
+	c := Config{AutoPurge: true}
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
 	// io.EOF means an empty or comment-only document: keep the defaults.
@@ -79,6 +90,26 @@ func Load(d paths.Dirs) (Config, error) {
 	}
 	if c.StaleDays < 0 {
 		return Config{}, fmt.Errorf("%s: stale_days must not be negative", file)
+	}
+	if c.CleanTimeoutText == "" {
+		c.CleanTimeout = 30 * time.Minute
+	} else {
+		d, err := time.ParseDuration(c.CleanTimeoutText)
+		if err != nil {
+			return Config{}, fmt.Errorf("%s: clean_timeout: %w", file, err)
+		}
+		if d <= 0 {
+			return Config{}, fmt.Errorf("%s: clean_timeout: must be greater than zero", file)
+		}
+		c.CleanTimeout = d
+	}
+	for _, e := range c.Ignore {
+		if strings.ContainsAny(e, "*?[") {
+			return Config{}, fmt.Errorf("%s: ignore entry %q: glob characters are not allowed", file, e)
+		}
+		if !strings.HasPrefix(e, "/") && !strings.HasPrefix(e, "~") && !strings.HasPrefix(e, "$") {
+			return Config{}, fmt.Errorf("%s: ignore entry %q: must be an absolute path", file, e)
+		}
 	}
 	if c.TrashRetentionDays == 0 {
 		c.TrashRetentionDays = 30

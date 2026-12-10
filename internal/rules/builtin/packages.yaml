@@ -79,8 +79,6 @@
       os: [darwin]
     - path: "~/.cache/Homebrew"
       os: [linux]
-  clean:
-    command: [brew, cleanup, -s]
 
 - id: cargo-registry
   name: Cargo registry

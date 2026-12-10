@@ -22,16 +22,24 @@ func Resolve(ctx context.Context, r Rule, run execx.Runner, goos, home string, g
 	var out []Resolved
 	var reasons []string
 	seen := map[string]bool{}
+	var infos []os.FileInfo
 	add := func(p, key string) {
 		p = filepath.Clean(p)
 		if err := paths.CheckTarget(p, home); err != nil {
 			reasons = append(reasons, "unsafe path: "+p+" ("+err.Error()+")")
 			return
 		}
-		if !seen[p] {
-			seen[p] = true
-			out = append(out, Resolved{Path: p, Key: key})
+		if seen[p] {
+			return
 		}
+		seen[p] = true
+		if fi, err := os.Lstat(p); err == nil {
+			if slices.ContainsFunc(infos, func(o os.FileInfo) bool { return os.SameFile(o, fi) }) {
+				return
+			}
+			infos = append(infos, fi)
+		}
+		out = append(out, Resolved{Path: p, Key: key})
 	}
 	for _, spec := range r.Paths {
 		if len(spec.OS) > 0 && !slices.Contains(spec.OS, goos) {

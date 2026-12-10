@@ -115,6 +115,9 @@ func (r Rule) Validate() error {
 	default:
 		return fmt.Errorf("invalid risk %q", r.Risk)
 	}
+	if r.Risk == Backup && len(r.Clean.Command) > 0 {
+		return errors.New("backup rules cannot have a clean command")
+	}
 	for _, p := range r.Platforms {
 		if p != "darwin" && p != "linux" {
 			return fmt.Errorf("invalid platform %q", p)

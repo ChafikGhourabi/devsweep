@@ -1,8 +1,11 @@
 package rules
 
 import (
+	"bytes"
 	"embed"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,9 +27,26 @@ type LoadWarning struct {
 // err is file-level (syntax error, unusable top level). Each rule is checked
 // and decoded on its own; failures go into bad.
 func parse(data []byte) (rs []Rule, bad []error, err error) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var root yaml.Node
-	if err := yaml.Unmarshal(data, &root); err != nil {
+	if err := dec.Decode(&root); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, nil, nil
+		}
 		return nil, nil, err
+	}
+	for {
+		var extra yaml.Node
+		err := dec.Decode(&extra)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		if !emptyDoc(&extra) {
+			return nil, nil, errors.New("only one YAML document is allowed")
+		}
 	}
 	if root.Kind == 0 || len(root.Content) == 0 {
 		return nil, nil, nil
@@ -171,4 +191,19 @@ func Merge(builtin, user []Rule) []Rule {
 		return out[i].ID < out[j].ID
 	})
 	return out
+}
+
+// emptyDoc reports whether n is an empty document (no content, or only a null
+// scalar with no text), as left by a trailing "---".
+func emptyDoc(n *yaml.Node) bool {
+	if n.Kind == 0 {
+		return true
+	}
+	if n.Kind == yaml.DocumentNode {
+		if len(n.Content) == 0 {
+			return true
+		}
+		n = n.Content[0]
+	}
+	return n.Kind == yaml.ScalarNode && n.Value == "" && n.Tag == "!!null"
 }

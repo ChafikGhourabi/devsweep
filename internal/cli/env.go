@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"time"
@@ -96,6 +97,9 @@ func (d Deps) resolve() (state, error) {
 		p, err := paths.Expand(ig, st.Env.Home, st.Env.Getenv)
 		if err != nil {
 			return st, fmt.Errorf("config: ignore entry %q: %w", ig, err)
+		}
+		if !filepath.IsAbs(p) {
+			return st, fmt.Errorf("config: ignore entry %q: must be an absolute path", ig)
 		}
 		st.Env.Ignore = append(st.Env.Ignore, p)
 	}

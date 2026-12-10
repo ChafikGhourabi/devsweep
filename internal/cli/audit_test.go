@@ -463,3 +463,25 @@ func TestInspectShowsSkipsWithItems(t *testing.T) {
 		}
 	}
 }
+
+func TestIgnoreExpandedMustBeAbsolute(t *testing.T) {
+	deps, _ := fixture(t)
+	deps.Env.Getenv = func(k string) string {
+		if k == "X" {
+			return "rel"
+		}
+		return ""
+	}
+	if err := os.MkdirAll(deps.Dirs.Config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "ignore:\n  - \"$X/p\"\n"
+	if err := os.WriteFile(filepath.Join(deps.Dirs.Config, "config.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := run(t, deps, "audit")
+	want := `config: ignore entry "$X/p": must be an absolute path`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
