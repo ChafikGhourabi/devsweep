@@ -104,6 +104,7 @@ func newRig(t *testing.T) *rig {
 	run := &execx.FakeRunner{Out: map[string][]byte{}, Err: map[string]error{}, Missing: map[string]bool{}}
 	lg, tr := &fakeLog{}, &fakeTrash{}
 	return &rig{w: w, log: lg, tr: tr, run: run, e: &Engine{
+		Rules:     []rules.Rule{{ID: "r"}},
 		Env:       audit.Env{Home: w.Home, GOOS: "linux", Runner: run, Busy: stubBusy{}},
 		Runner:    run,
 		Trash:     tr,
@@ -119,9 +120,11 @@ func (r *rig) dir(rel string, size int) string {
 }
 
 func del(id, p string, bytes int64) Planned {
-	it := audit.Item{ID: id, RuleID: "r-" + id, Name: id, Risk: rules.Safe, Paths: []string{p}, Bytes: bytes}
+	it := audit.Item{ID: id, RuleID: "r", Name: id, Risk: rules.Safe, Paths: []string{p}, Bytes: bytes}
 	return Planned{Item: it, Action: ActionDelete, How: "delete"}
 }
+
+func withRule(pl Planned, id string) Planned { pl.Item.RuleID = id; return pl }
 
 func one(plan ...Planned) Plan { return Plan{Items: plan} }
 
@@ -160,7 +163,7 @@ func TestRunDeletesPaths(t *testing.T) {
 }
 
 func cmdItem(id string, targets []string, paths []string, clean ...string) Planned {
-	it := audit.Item{ID: id, RuleID: "p", Name: id, Risk: rules.Safe, Clean: clean, Targets: targets, Paths: paths, Bytes: 5}
+	it := audit.Item{ID: id, RuleID: "r", Name: id, Risk: rules.Safe, Clean: clean, Targets: targets, Paths: paths, Bytes: 5}
 	return Planned{Item: it, Action: ActionCommand}
 }
 
@@ -186,16 +189,17 @@ func TestRunCommandItem(t *testing.T) {
 	for _, chunk := range [][]string{live[:50], live[50:]} {
 		r2.run.Out["tool rm "+strings.Join(chunk, " ")] = nil
 	}
-	res = r2.do(one(cmdItem("c", all, nil, "tool", "rm")), nil)
+	res = r2.do(one(withRule(cmdItem("c", all, nil, "tool", "rm"), "p")), nil)
 	wantStatus(t, res, 0, StatusDone, "")
-	if len(r2.run.Calls) != 2 {
+	wantCalls := []string{"tool rm " + strings.Join(live[:50], " "), "tool rm " + strings.Join(live[50:], " ")}
+	if !slices.Equal(r2.run.Calls, wantCalls) {
 		t.Fatalf("calls %v", r2.run.Calls)
 	}
 
 	// none live
 	r3 := newRig(t)
 	r3.e.Env.Providers = []audit.Provider{recProv{id: "p", fn: func() (audit.Recheck, error) { return audit.Recheck{Targets: []string{}}, nil }}}
-	res = r3.do(one(cmdItem("c", all[:3], nil, "tool", "rm")), nil)
+	res = r3.do(one(withRule(cmdItem("c", all[:3], nil, "tool", "rm"), "p")), nil)
 	wantStatus(t, res, 0, StatusSkipped, "nothing left to remove")
 	if len(r3.run.Calls) != 0 {
 		t.Fatalf("calls %v", r3.run.Calls)
@@ -206,7 +210,7 @@ func TestRunCommandNoTargetsStillRuns(t *testing.T) {
 	r := newRig(t)
 	r.e.Env.Providers = []audit.Provider{recProv{id: "p", fn: func() (audit.Recheck, error) { return audit.Recheck{Targets: nil}, nil }}}
 	r.run.Out["sim delete unavailable"] = nil
-	res := r.do(one(cmdItem("c", nil, nil, "sim", "delete", "unavailable")), nil)
+	res := r.do(one(withRule(cmdItem("c", nil, nil, "sim", "delete", "unavailable"), "p")), nil)
 	wantStatus(t, res, 0, StatusDone, "")
 	if !slices.Equal(r.run.Calls, []string{"sim delete unavailable"}) {
 		t.Fatalf("calls %v", r.run.Calls)
@@ -309,7 +313,7 @@ func TestRunExportItem(t *testing.T) {
 func TestRunRecheckBusy(t *testing.T) {
 	r := newRig(t)
 	p := r.dir("cache", 10)
-	r.e.Rules = []rules.Rule{{ID: "r-a", Busy: rules.BusySpec{Processes: []string{"tool"}}}}
+	r.e.Rules = []rules.Rule{{ID: "r", Busy: rules.BusySpec{Processes: []string{"tool"}}}}
 	r.e.Env.Busy = stubBusy{busy: true}
 	res := r.do(one(del("a", p, 5)), nil)
 	wantStatus(t, res, 0, StatusSkipped, "in use: tool running")
@@ -317,7 +321,7 @@ func TestRunRecheckBusy(t *testing.T) {
 		t.Fatal("busy item touched or not logged")
 	}
 
-	pl := cmdItem("c", nil, nil, "tool", "x")
+	pl := withRule(cmdItem("c", nil, nil, "tool", "x"), "p")
 	for _, c := range []struct {
 		rc     audit.Recheck
 		err    error
@@ -418,8 +422,17 @@ func TestRunAlreadyRemoved(t *testing.T) {
 	pl := del("a", p, 99)
 	_ = os.RemoveAll(p)
 	res := r.do(one(pl), nil)
-	wantStatus(t, res, 0, StatusDone, "already removed")
-	if res.Items[0].Bytes != 0 || res.Estimated != 0 {
+	wantStatus(t, res, 0, StatusSkipped, "already removed")
+	if res.Items[0].Bytes != 0 || res.Estimated != 0 || len(r.log.entries) != 1 || r.log.last().Action != "skip" {
+		t.Fatalf("%+v log %+v", res, r.log.entries)
+	}
+	// a trash item whose paths are all gone is skipped too and never moved
+	tp := r.dir("t", 1)
+	tpl := trashItem("t", []string{tp})
+	_ = os.RemoveAll(tp)
+	res = r.do(one(tpl), nil)
+	wantStatus(t, res, 0, StatusSkipped, "already removed")
+	if len(r.tr.moved) != 0 || res.ToTrash != 0 {
 		t.Fatalf("%+v", res)
 	}
 }
@@ -580,7 +593,10 @@ func TestRunNeverTouchesOutside(t *testing.T) {
 	r := newRig(t)
 	victim := filepath.Join(r.w.Canary, "dir")
 	res := r.do(one(del("a", victim, 1)), nil)
-	wantStatus(t, res, 0, StatusSkipped, "")
+	wantStatus(t, res, 0, StatusSkipped, "(outside home)")
+	if !strings.Contains(res.Items[0].Reason, "unsafe path: ") {
+		t.Fatalf("reason %q", res.Items[0].Reason)
+	}
 	if _, err := os.Stat(filepath.Join(victim, "nested", "canary.txt")); err != nil {
 		t.Fatal("canary touched")
 	}
@@ -601,12 +617,96 @@ func TestRunPlanSkipsAndExitCodes(t *testing.T) {
 	}
 }
 
-func TestRunCommandTargetsWithoutRechecker(t *testing.T) {
+type plainProv struct{ id string }
+
+func (p plainProv) Info() audit.ProviderInfo { return audit.ProviderInfo{ID: p.id} }
+func (plainProv) Collect(context.Context, audit.Env) ([]audit.Candidate, error) {
+	return nil, nil
+}
+
+func TestRunFailsClosedWhenItCannotRecheck(t *testing.T) {
+	// targets, provider without a Rechecker
 	r := newRig(t)
-	r.run.Out["tool rm a b"] = nil
-	res := r.do(one(cmdItem("c", []string{"a", "b"}, nil, "tool", "rm")), nil)
-	wantStatus(t, res, 0, StatusDone, "")
-	if !slices.Equal(r.run.Calls, []string{"tool rm a b"}) {
+	r.e.Env.Providers = []audit.Provider{plainProv{id: "p"}}
+	res := r.do(one(withRule(cmdItem("c", []string{"a", "b"}, nil, "tool", "rm"), "p")), nil)
+	wantStatus(t, res, 0, StatusSkipped, "could not re-check: no re-check available")
+	if len(r.run.Calls) != 0 {
 		t.Fatalf("calls %v", r.run.Calls)
 	}
+	// targets, rule item
+	res = r.do(one(cmdItem("c", []string{"a"}, nil, "tool", "rm")), nil)
+	wantStatus(t, res, 0, StatusSkipped, "could not re-check: no re-check available")
+
+	// rule with a busy spec but no busy checker
+	p := r.dir("cache", 1)
+	r.e.Rules = []rules.Rule{{ID: "r", Busy: rules.BusySpec{Processes: []string{"tool"}}}}
+	r.e.Env.Busy = nil
+	res = r.do(one(del("a", p, 1)), nil)
+	wantStatus(t, res, 0, StatusSkipped, "could not check busy state")
+	if gone(p) {
+		t.Fatal("deleted without a busy check")
+	}
+
+	// neither a rule nor a provider
+	res = r.do(one(withRule(del("u", p, 1), "mystery")), nil)
+	wantStatus(t, res, 0, StatusSkipped, "could not re-check: unknown rule mystery")
+	if gone(p) {
+		t.Fatal("deleted an item of an unknown rule")
+	}
+}
+
+func TestRunFreedErrSurfaced(t *testing.T) {
+	for _, failOn := range []int{1, 2} {
+		r := newRig(t)
+		p := r.dir("cache", 1)
+		n := 0
+		r.e.sample = func([]string) ([]volume.Probe, error) {
+			n++
+			if n == failOn {
+				return nil, errors.New("statfs failed")
+			}
+			return []volume.Probe{{Dev: 1, Free: uint64(1000 * n)}}, nil
+		}
+		res := r.do(one(del("a", p, 1)), nil)
+		wantStatus(t, res, 0, StatusDone, "")
+		if res.FreedErr == nil || res.Freed != 0 {
+			t.Fatalf("failOn %d: %+v", failOn, res)
+		}
+	}
+}
+
+func TestRunFailedVersusPartial(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores permissions")
+	}
+	// nothing removed (a single file in a read-only home): failed;
+	// TestRunPartialRemove covers some removed: partial.
+	r := newRig(t)
+	single := r.w.WriteFile("single", 1)
+	t.Cleanup(func() { _ = os.Chmod(r.w.Home, 0o755) })
+	if err := os.Chmod(r.w.Home, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	res := r.do(one(del("a", single, 1)), nil)
+	wantStatus(t, res, 0, StatusFailed, "")
+	if !r.log.has("fail", "error") || gone(single) {
+		t.Fatalf("%+v log %+v", res, r.log.entries)
+	}
+}
+
+func TestRunDeclinedLogFailure(t *testing.T) {
+	r := newRig(t)
+	r.log.fail = func(e runlog.Entry) bool { return e.Result == "declined" }
+	res := r.do(one(del("a", r.dir("a", 1), 1)), func(Planned) Decision { return No })
+	if res.LogErr == nil || len(res.Items) != 1 || res.Items[0].Status != StatusDeclined {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestRunFallbackDeleteChecksHome(t *testing.T) {
+	r := newRig(t)
+	r.run.Missing["tool"] = true
+	victim := filepath.Join(r.w.Canary, "dir")
+	res := r.do(one(cmdItem("c", nil, []string{victim}, "tool", "clean")), nil)
+	wantStatus(t, res, 0, StatusSkipped, "(outside home)")
 }

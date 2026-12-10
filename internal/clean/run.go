@@ -10,7 +10,6 @@ import (
 
 	"github.com/ChafikGhourabi/devsweep/internal/audit"
 	"github.com/ChafikGhourabi/devsweep/internal/paths"
-	"github.com/ChafikGhourabi/devsweep/internal/rules"
 	"github.com/ChafikGhourabi/devsweep/internal/runlog"
 	"github.com/ChafikGhourabi/devsweep/internal/volume"
 )
@@ -57,6 +56,7 @@ type Result struct {
 	Interrupted, Quit         bool
 	LogErr                    error
 	Estimated, Freed, ToTrash int64
+	FreedErr                  error // free space could not be measured; Freed is 0
 }
 
 // ExitCode is 130 when interrupted, 2 when anything was skipped, failed or
@@ -160,11 +160,16 @@ func (e *Engine) Run(ctx context.Context, plan Plan, approve Approver) (res Resu
 	var sampleErr error
 	if len(plan.Items) > 0 {
 		before, sampleErr = sample(planned)
+		if sampleErr != nil {
+			r.res.FreedErr = sampleErr
+		}
 	}
 	defer func() {
 		// Measure free space after the last action.
 		if len(plan.Items) > 0 && sampleErr == nil {
-			if after, err := sample(planned); err == nil {
+			if after, err := sample(planned); err != nil {
+				r.res.FreedErr = err
+			} else {
 				r.res.Freed = max(0, volume.Freed(before, after))
 			}
 		}
@@ -185,11 +190,11 @@ func (e *Engine) Run(ctx context.Context, plan Plan, approve Approver) (res Resu
 			break
 		}
 		if d == No {
+			r.add(pl, StatusDeclined, "declined", 0, "")
 			if err := e.logEntry(withResult(withAction(base(pl), runlog.ActionSkip), runlog.ResultDeclined)); err != nil {
 				r.res.LogErr = err
 				break
 			}
-			r.add(pl, StatusDeclined, "declined", 0, "")
 			continue
 		}
 		if !r.item(ctx, pl) {
@@ -236,16 +241,7 @@ func (r *run) skip(id, name string, a Action, reason string, en runlog.Entry) bo
 // item runs one approved item; false stops the run (log failure).
 func (r *run) item(ctx context.Context, pl Planned) bool {
 	e, it := r.e, pl.Item
-	skip := func(reason string) bool {
-		en := base(pl)
-		r.res.Items = append(r.res.Items, ItemResult{ID: it.ID, Name: it.Name, Action: pl.Action, Status: StatusSkipped, Reason: reason})
-		en.Action, en.Result, en.Error = runlog.ActionSkip, runlog.ResultOK, reason
-		if err := e.logEntry(en); err != nil {
-			r.res.LogErr = err
-			return false
-		}
-		return true
-	}
+	skip := func(reason string) bool { return r.skip(it.ID, it.Name, pl.Action, reason, base(pl)) }
 
 	live, reason := e.recheck(ctx, it)
 	if reason != "" {
@@ -256,19 +252,9 @@ func (r *run) item(ctx context.Context, pl Planned) bool {
 		return skip(err.Error())
 	}
 	var resolved []string
-	allGone := len(checked) > 0
 	for _, c := range checked {
 		if !c.Gone {
-			allGone = false
 			resolved = append(resolved, c.Resolved)
-		}
-	}
-
-	if pl.Action == ActionDelete || pl.Action == ActionTrash {
-		for _, p := range resolved {
-			if !e.underHome(p) {
-				return skip("unsafe path: " + p + " (outside home)")
-			}
 		}
 	}
 
@@ -292,6 +278,16 @@ func (r *run) item(ctx context.Context, pl Planned) bool {
 			pl.Action = ActionDelete // the binary is missing: delete the measured paths instead
 		}
 	}
+	if pl.Action == ActionDelete || pl.Action == ActionTrash {
+		if len(resolved) == 0 {
+			return skip("already removed")
+		}
+		for _, p := range resolved {
+			if !e.underHome(p) {
+				return skip("unsafe path: " + p + " (outside home)")
+			}
+		}
+	}
 
 	// Started line, before anything is touched.
 	started := withResult(withAction(base(pl), logAction(pl.Action)), runlog.ResultStarted)
@@ -311,20 +307,12 @@ func (r *run) item(ctx context.Context, pl Planned) bool {
 	detached := context.WithoutCancel(ctx)
 	switch pl.Action {
 	case ActionDelete:
-		if allGone {
-			why, bytes = "already removed", 0
-			break
-		}
 		status, why = r.remove(checked)
 	case ActionCommand:
 		if err := r.command(ctx, it, live); err != nil {
 			status, why = StatusFailed, err.Error()
 		}
 	case ActionTrash:
-		if allGone {
-			why, bytes = "already removed", 0
-			break
-		}
 		entry, err = e.Trash.Move(detached, it, resolved)
 		if err != nil {
 			status, why = StatusFailed, err.Error()
@@ -361,21 +349,24 @@ func (r *run) item(ctx context.Context, pl Planned) bool {
 }
 
 // recheck re-reads busy state and live targets. It returns the live targets
-// (nil: no filtering) or the skip reason.
+// (nil: no target filtering) or the skip reason. It fails closed: an item it
+// cannot re-read is skipped.
 func (e *Engine) recheck(ctx context.Context, it audit.Item) (live []string, reason string) {
-	var rule *rules.Rule
 	for i := range e.Rules {
-		if e.Rules[i].ID == it.RuleID {
-			rule = &e.Rules[i]
-			break
+		if e.Rules[i].ID != it.RuleID {
+			continue
 		}
-	}
-	if rule != nil {
-		spec := rule.Busy
-		if e.Env.Busy != nil && (len(spec.Processes) > 0 || len(spec.Ports) > 0) {
+		spec := e.Rules[i].Busy
+		if len(spec.Processes) > 0 || len(spec.Ports) > 0 {
+			if e.Env.Busy == nil {
+				return nil, "could not check busy state"
+			}
 			if busy, why := e.Env.Busy.Check(ctx, spec); busy {
 				return nil, "in use: " + why
 			}
+		}
+		if len(it.Targets) > 0 {
+			return nil, "could not re-check: no re-check available"
 		}
 		return nil, ""
 	}
@@ -385,7 +376,10 @@ func (e *Engine) recheck(ctx context.Context, it audit.Item) (live []string, rea
 		}
 		rc, ok := p.(audit.Rechecker)
 		if !ok {
-			return it.Targets, "" // no re-read available: act on the audited targets
+			if len(it.Targets) > 0 {
+				return nil, "could not re-check: no re-check available"
+			}
+			return nil, ""
 		}
 		got, err := rc.Recheck(ctx, e.Env, it)
 		switch {
@@ -404,7 +398,7 @@ func (e *Engine) recheck(ctx context.Context, it audit.Item) (live []string, rea
 		}
 		return nil, ""
 	}
-	return it.Targets, ""
+	return nil, "could not re-check: unknown rule " + it.RuleID
 }
 
 // homes returns the spellings of Env.Home that paths may live under.
