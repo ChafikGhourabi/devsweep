@@ -183,6 +183,9 @@ func TestNotRunnable(t *testing.T) {
 		{audit.Item{Risk: rules.Backup, RuleID: "other", Targets: []string{"v"}}, "nothing to clean"},
 		{audit.Item{Risk: rules.Backup, RuleID: "docker", Targets: []string{"a", "b"}}, "nothing to clean"},
 		{audit.Item{Risk: rules.Safe, Paths: []string{"/p"}}, ""},
+		{audit.Item{Risk: rules.Safe, Clean: []string{"x"}, Paths: []string{"/p"}}, ""},
+		{audit.Item{Risk: rules.Safe, Clean: []string{"x"}, Paths: []string{"/p"}, Exclude: []string{"/p/k"}}, "contains excluded paths"},
+		{audit.Item{Risk: rules.Safe, Paths: []string{"/p"}, Exclude: []string{"/p/k"}}, ""},
 	}
 	for _, c := range cases {
 		if got := notRunnable(c.it); got != c.want {
@@ -280,5 +283,46 @@ func TestPlanCancelled(t *testing.T) {
 	cancel()
 	if _, err := e.Plan(ctx, Options{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestPlanCommandItemWithExclusionNotRunnable(t *testing.T) {
+	e, _ := engine(t)
+	keep := filepath.Join(e.Env.Home, "cache", "keep")
+	if err := os.MkdirAll(keep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{filepath.Join(keep, "f"), filepath.Join(keep, "..", "other")} {
+		if err := os.WriteFile(f, make([]byte, 4096), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.Rules = []rules.Rule{{
+		ID: "c", Name: "c", Category: "x", Risk: rules.Safe,
+		Paths: []rules.PathSpec{{Path: "~/cache"}},
+		Clean: rules.CleanSpec{Command: []string{"tool", "purge"}},
+	}}
+	e.Env.Ignore = []string{keep}
+	p, err := e.Plan(context.Background(), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Items) != 0 || len(p.Excluded) != 1 || p.Excluded[0].Reason != "contains excluded paths" {
+		t.Fatalf("plan = %+v", p)
+	}
+}
+
+func TestPlanLevelBackupSelectsSafeOnly(t *testing.T) {
+	prov := fakeProv{id: "p", cands: []audit.Candidate{
+		reported("safe", rules.Safe, 10, "a"),
+		reported("rev", rules.Review, 20, "b"),
+	}}
+	e, _ := engine(t, prov)
+	p, err := e.Plan(context.Background(), Options{Level: rules.Backup})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(p); len(got) != 1 || got[0] != "p/safe" {
+		t.Fatalf("ids = %v", got)
 	}
 }

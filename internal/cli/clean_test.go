@@ -828,3 +828,39 @@ func TestCleanAutoPurgeWriteAhead(t *testing.T) {
 		t.Errorf("err=%v kept=%v appends=%d", err, exists(old), lg.n)
 	}
 }
+
+func TestCleanCommandRuleWithIgnoredSubfolderNotRun(t *testing.T) {
+	w := testfs.NewWorld(t)
+	w.WriteFile("cache/other.bin", 1<<20)
+	w.WriteFile("cache/keep/f.bin", 1<<20)
+	run := &execx.FakeRunner{Missing: map[string]bool{}}
+	env := &audit.Env{Home: w.Home, GOOS: runtime.GOOS, Getenv: func(string) string { return "" }, Runner: run, Now: time.Now()}
+	dirs := &paths.Dirs{Home: w.Home, Config: filepath.Join(w.Root, "cfg"), State: w.State}
+	r := rule("tl", rules.Safe, "cache")
+	r.Clean = rules.CleanSpec{Command: []string{"tool", "purge"}}
+	deps := Deps{Env: env, Dirs: dirs, Rules: []rules.Rule{r}}
+	if err := os.MkdirAll(dirs.Config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "ignore: [\"" + filepath.Join(w.Home, "cache", "keep") + "\"]\n"
+	if err := os.WriteFile(filepath.Join(dirs.Config, "config.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := runC(t, deps, "", false, "clean", "--yes", "tl")
+	if len(run.Calls) != 0 {
+		t.Fatalf("command ran: %v", run.Calls)
+	}
+	if !strings.Contains(res.out, "contains excluded paths") {
+		t.Errorf("reason not shown: out=%q errs=%q", res.out, res.errs)
+	}
+	if res.code != 2 {
+		t.Errorf("code = %d, out=%q errs=%q", res.code, res.out, res.errs)
+	}
+	if !exists(filepath.Join(w.Home, "cache", "keep", "f.bin")) || !exists(filepath.Join(w.Home, "cache", "other.bin")) {
+		t.Error("files touched")
+	}
+	dry := runC(t, deps, "", false, "clean", "--dry-run", "--json")
+	if !strings.Contains(dry.out, `"reason": "contains excluded paths"`) {
+		t.Errorf("dry-run json: %s", dry.out)
+	}
+}

@@ -132,6 +132,10 @@ func notRunnable(it audit.Item) string {
 		return "has unreadable folders"
 	case it.Risk == rules.Backup && len(it.Clean) > 0:
 		return "invalid: backup with a clean command"
+	case it.Risk != rules.Backup && len(it.Clean) > 0 && len(it.Exclude) > 0:
+		// A tool's own command acts on its whole cache; it cannot honour
+		// exclusions, so it must not run.
+		return "contains excluded paths"
 	case action(it) == "":
 		return "nothing to clean"
 	}
@@ -187,7 +191,7 @@ func (e *Engine) Plan(ctx context.Context, opt Options) (Plan, error) {
 				plan.BackupNotNamed++
 				continue
 			}
-			if it.Risk == rules.Review && opt.Level != rules.Review && opt.Level != rules.Backup {
+			if it.Risk == rules.Review && opt.Level != rules.Review {
 				continue
 			}
 		}
