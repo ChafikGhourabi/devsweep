@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -222,4 +223,102 @@ func TestCheckTargetFirmlinkHome(t *testing.T) {
 	wantReason(t, alt, home, "home folder")
 	wantReason(t, alt+"/Library", home, "contains cloud storage")
 	wantReason(t, alt+"/Library/CloudStorage/x", home, "in cloud storage")
+}
+
+func TestCheckTargetFirmlinkParents(t *testing.T) {
+	old := firmlinkRoot
+	t.Cleanup(func() { firmlinkRoot = old })
+	d, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	firmlinkRoot = d
+	home := filepath.Join(t.TempDir(), "users", "u")
+	mustMkdir(t, d+home)
+	mustMkdir(t, d+"/other")
+	wantReason(t, d, home, "contains the home folder")
+	wantReason(t, d+filepath.Dir(home), home, "contains the home folder")
+	wantReason(t, d+home, home, "home folder")
+	if err := CheckTarget(d+"/other", home); err != nil {
+		t.Errorf("other: %v", err)
+	}
+}
+
+func TestCheckTargetDanglingSymlink(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "h")
+	mustMkdir(t, filepath.Join(home, "Library", "CloudStorage"))
+	mustSymlink(t, filepath.Join(home, "Library", "CloudStorage", "missing"), filepath.Join(home, "gone-cloud"))
+	wantReason(t, filepath.Join(home, "gone-cloud"), home, "in cloud storage")
+	mustSymlink(t, filepath.Join(home, "Library", "CloudStorage", "x"), filepath.Join(home, "b"))
+	mustSymlink(t, filepath.Join(home, "b"), filepath.Join(home, "a"))
+	wantReason(t, filepath.Join(home, "a"), home, "in cloud storage")
+	mustSymlink(t, filepath.Join(base, "missing"), filepath.Join(home, "outside"))
+	if err := CheckTarget(filepath.Join(home, "outside"), home); err != nil {
+		t.Errorf("outside: %v", err)
+	}
+	for i := 0; i < 50; i++ {
+		mustSymlink(t, filepath.Join(home, "loop"+strconv.Itoa(i+1)), filepath.Join(home, "loop"+strconv.Itoa(i)))
+	}
+	mustSymlink(t, filepath.Join(home, "loop0"), filepath.Join(home, "loop50"))
+	_ = CheckTarget(filepath.Join(home, "loop0"), home)
+}
+
+func TestUnder(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "home")
+	mustMkdir(t, filepath.Join(home, "a", "b"))
+	mustMkdir(t, filepath.Join(home, "ab"))
+	link := filepath.Join(base, "link")
+	mustSymlink(t, home, link)
+	cases := []struct {
+		p, dir, rel string
+		ok          bool
+	}{
+		{filepath.Join(home, "a", "b"), filepath.Join(home, "a"), "b", true},
+		{filepath.Join(home, "a"), filepath.Join(home, "a"), ".", true},
+		{filepath.Join(home, "ab"), filepath.Join(home, "a"), "", false},
+		{filepath.Join(link, "a", "b"), filepath.Join(home, "a"), "b", true},
+		{filepath.Join(home, "a", "new", "c"), filepath.Join(home, "a"), "new/c", true},
+	}
+	for _, c := range cases {
+		rel, ok := Under(c.p, c.dir)
+		if rel != c.rel || ok != c.ok {
+			t.Errorf("Under(%q,%q) = %q,%v want %q,%v", c.p, c.dir, rel, ok, c.rel, c.ok)
+		}
+	}
+}
+
+func TestIgnored(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "home")
+	mustMkdir(t, filepath.Join(home, ".cache", "x", "y"))
+	mustMkdir(t, filepath.Join(home, ".cache", "xy"))
+	link := filepath.Join(base, "link")
+	mustSymlink(t, home, link)
+	ign := []string{filepath.Join(home, ".cache", "x")}
+	for _, p := range []string{
+		filepath.Join(home, ".cache", "x"),
+		filepath.Join(home, ".cache", "x", "y"),
+		filepath.Join(link, ".cache", "x", "y"),
+		filepath.Join(home, ".cache", "x", "new", "z"),
+	} {
+		if !Ignored(p, ign) {
+			t.Errorf("Ignored(%q) = false", p)
+		}
+	}
+	for _, p := range []string{filepath.Join(home, ".cache", "xy"), filepath.Join(home, ".cache")} {
+		if Ignored(p, ign) {
+			t.Errorf("Ignored(%q) = true", p)
+		}
+	}
 }
