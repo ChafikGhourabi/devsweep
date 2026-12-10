@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ChafikGhourabi/devsweep/internal/audit"
@@ -92,7 +93,14 @@ func checkPath(p, scope, home string, protected, exclude []string) (Checked, err
 		if !ok {
 			return Checked{}, fmt.Errorf("unsafe path: %s (exclusion %s cannot be rebased)", r, e)
 		}
-		c.Exclude = append(c.Exclude, re)
+		c.Exclude = addExclusion(c.Exclude, re)
+		// Also protect the entry under every other spelling it can take
+		// (through a symlink inside the item) that lies below the resolved root.
+		for _, f := range paths.Forms(re) {
+			if rel, ok := lexUnder(f, r); ok {
+				c.Exclude = addExclusion(c.Exclude, filepath.Join(r, rel))
+			}
+		}
 	}
 	return c, nil
 }
@@ -125,4 +133,20 @@ func rebase(e, from, to string) (string, bool) {
 		return filepath.Join(to, rel), true
 	}
 	return "", false
+}
+
+func addExclusion(list []string, e string) []string {
+	if slices.Contains(list, e) {
+		return list
+	}
+	return append(list, e)
+}
+
+// lexUnder reports whether p lies strictly below dir by spelling alone.
+func lexUnder(p, dir string) (string, bool) {
+	rel, err := filepath.Rel(dir, p)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return rel, true
 }

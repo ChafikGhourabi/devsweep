@@ -48,6 +48,12 @@ func Remove(c Checked, opt RemoveOptions) RemoveResult {
 	w := &remover{hook: opt.Device, excl: map[string]bool{}}
 	for _, e := range c.Exclude {
 		w.excl[filepath.Clean(e)] = true
+		// Backstop: an exclusion spelled through a symlink is also matched by
+		// identity, so the entry is kept under any name it is reached by.
+		var xst unix.Stat_t
+		if unix.Stat(filepath.Clean(e), &xst) == nil {
+			w.exclIno = append(w.exclIno, &xst)
+		}
 	}
 	pfi, err := os.Lstat(parent)
 	if err != nil {
@@ -111,6 +117,7 @@ type remover struct {
 	rootDev   uint64 // device of the root as the hook (if any) sees it
 	parentDev uint64
 	excl      map[string]bool
+	exclIno   []*unix.Stat_t // identities of the resolved exclusions
 	removed   int
 	kept      int
 	err       error
@@ -149,6 +156,15 @@ func (w *remover) dirDev(fd int, name string, st *unix.Stat_t) (uint64, bool) {
 	return w.hook(fi)
 }
 
+func (w *remover) isExcludedInode(st *unix.Stat_t) bool {
+	for _, x := range w.exclIno {
+		if sameInode(x, st) {
+			return true
+		}
+	}
+	return false
+}
+
 func isDir(st *unix.Stat_t) bool { return uint32(st.Mode)&unix.S_IFMT == unix.S_IFDIR }
 
 func sameInode(a, b *unix.Stat_t) bool {
@@ -159,7 +175,7 @@ func sameInode(a, b *unix.Stat_t) bool {
 // anything of it was kept.
 func (w *remover) entry(parent *dirCtx, name string, st *unix.Stat_t) bool {
 	p := filepath.Join(parent.path, name)
-	if w.excl[p] {
+	if w.excl[p] || w.isExcludedInode(st) {
 		w.kept++
 		return true
 	}

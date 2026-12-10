@@ -148,3 +148,48 @@ func TestCheckPathsMultiPathExclusion(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+// An exclusion spelled through a symlink inside the item must also protect the
+// real spelling: item ~/a, ~/a/link -> real, ignore ~/a/link/keep.
+func TestCheckPathsExclusionThroughInnerSymlink(t *testing.T) {
+	w := testfs.NewWorld(t)
+	w.WriteFile("a/real/keep/f", 10)
+	w.WriteFile("a/real/other", 10)
+	w.Symlink("real", filepath.Join(w.Home, "a", "link"))
+	a := filepath.Join(w.Home, "a")
+	it := audit.Item{Paths: []string{a}, Exclude: []string{filepath.Join(a, "link", "keep")}}
+	got, err := CheckPaths(it, w.Home, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := resolved(t, a)
+	want := filepath.Join(r, "real", "keep")
+	if !slices.Contains(got[0].Exclude, want) {
+		t.Fatalf("exclude %v lacks %s", got[0].Exclude, want)
+	}
+	res := Remove(got[0], RemoveOptions{Allow: []string{resolved(t, w.Home)}})
+	if !exists(filepath.Join(r, "real", "keep", "f")) {
+		t.Fatalf("excluded data deleted: %+v", res)
+	}
+	if exists(filepath.Join(r, "real", "other")) {
+		t.Fatalf("other data kept: %+v", res)
+	}
+}
+
+// Backstop: even when only the symlink spelling reaches the walker, the entry
+// with the same identity is kept.
+func TestRemoveKeepsExclusionByIdentity(t *testing.T) {
+	w := testfs.NewWorld(t)
+	w.WriteFile("a/real/keep/f", 10)
+	w.WriteFile("a/real/other", 10)
+	w.Symlink("real", filepath.Join(w.Home, "a", "link"))
+	r := resolved(t, filepath.Join(w.Home, "a"))
+	c := Checked{Path: r, Resolved: r, Exclude: []string{filepath.Join(r, "link", "keep")}}
+	res := Remove(c, RemoveOptions{Allow: []string{resolved(t, w.Home)}})
+	if !exists(filepath.Join(r, "real", "keep", "f")) {
+		t.Fatalf("excluded data deleted: %+v", res)
+	}
+	if exists(filepath.Join(r, "real", "other")) {
+		t.Fatalf("other data kept: %+v", res)
+	}
+}
