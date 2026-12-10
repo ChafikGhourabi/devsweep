@@ -32,6 +32,22 @@ type Env struct {
 	Now        time.Time
 	Ignore     []string
 	Providers  []Provider
+
+	warn func(reason string)
+}
+
+// Warn reports a provider-level drop (a path or entry it could not use); Run
+// records it as a skip on the calling provider. No-op outside Run.
+func (e Env) Warn(reason string) {
+	if e.warn != nil {
+		e.warn(reason)
+	}
+}
+
+// WithWarn returns a copy of e whose Warn calls f.
+func WithWarn(e Env, f func(reason string)) Env {
+	e.warn = f
+	return e
 }
 
 // Item is one reclaimable thing.
@@ -106,6 +122,9 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) (Report, error) {
 	}
 	providerIDs := map[string]bool{}
 	for _, p := range env.Providers {
+		if p == nil {
+			continue
+		}
 		providerIDs[p.Info().ID] = true
 	}
 	for _, r := range rs {

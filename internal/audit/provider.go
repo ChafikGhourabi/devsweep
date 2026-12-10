@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -64,18 +65,27 @@ func skipReason(err error) string {
 // rule per provider that collected without error (for the "empty" check).
 func collectProviders(ctx context.Context, env Env, addSkip func(rules.Rule, string)) (ts []target, reported []Item, rs []rules.Rule) {
 	for _, p := range env.Providers {
+		if p == nil {
+			continue
+		}
 		info := p.Info()
 		if !info.AppliesTo(env.GOOS) {
 			continue
 		}
 		base := rules.Rule{ID: info.ID, Name: info.Name, Category: info.Category}
-		cands, err := p.Collect(ctx, env)
+		cands, err := p.Collect(ctx, WithWarn(env, func(r string) { addSkip(base, r) }))
 		if err != nil {
 			addSkip(base, skipReason(err))
 			continue
 		}
 		rs = append(rs, base)
 		for _, c := range cands {
+			switch c.Risk {
+			case rules.Safe, rules.Review, rules.Backup:
+			default:
+				addSkip(base, fmt.Sprintf("invalid risk %q", string(c.Risk)))
+				continue
+			}
 			r := base
 			r.Risk, r.Notes = c.Risk, c.Notes
 			r.Clean.Command = c.Clean

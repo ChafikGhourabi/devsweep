@@ -277,3 +277,39 @@ func TestAuditCancelledDuringProvider(t *testing.T) {
 		t.Fatalf("want empty report, got %+v", rep)
 	}
 }
+
+type warnProvider struct{}
+
+func (warnProvider) Info() ProviderInfo {
+	return ProviderInfo{ID: "fake", Name: "Fake", Category: "tools"}
+}
+func (warnProvider) Collect(_ context.Context, env Env) ([]Candidate, error) {
+	env.Warn("not readable: /x")
+	return nil, nil
+}
+
+func TestProviderWarnBecomesSkip(t *testing.T) {
+	rep := mustRun(t, nil, withProviders(env(t.TempDir()), warnProvider{}))
+	if got := skipReasons(rep, "fake"); !reflect.DeepEqual(got, []string{"not readable: /x"}) {
+		t.Fatalf("skips = %v", got)
+	}
+}
+
+func TestProviderInvalidRiskDropped(t *testing.T) {
+	rep := mustRun(t, nil, withProviders(env(t.TempDir()),
+		fake(Candidate{Suffix: "m", Name: "M", Risk: "maybe", Bytes: 1 << 20})))
+	if len(rep.Items) != 0 {
+		t.Fatalf("items = %v", rep.Items)
+	}
+	if got := skipReasons(rep, "fake"); !reflect.DeepEqual(got, []string{`invalid risk "maybe"`}) {
+		t.Fatalf("skips = %v", got)
+	}
+}
+
+func TestNilProviderIgnored(t *testing.T) {
+	rep := mustRun(t, nil, withProviders(env(t.TempDir()), nil,
+		fake(Candidate{Suffix: "r", Name: "R", Risk: rules.Safe, Bytes: 1 << 20})))
+	if _, ok := byID(rep, "fake/r"); !ok {
+		t.Fatalf("items = %v", rep.Items)
+	}
+}
