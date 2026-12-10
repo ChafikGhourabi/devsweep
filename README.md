@@ -130,7 +130,7 @@ How it works:
 - The `HOW` column shows exactly what will happen: `delete`, `move to trash`, `export to trash`, or the tool's own command (for example `uv cache prune`, with ` (N)` after it when the command acts on N explicit targets).
 - Deleting removes only what the audit measured. Paths you put in `ignore`, or that another item owns, are never removed. The remover never follows symlinks, never crosses into another mount, refuses an item that is itself a mount point, and restores the permissions of any folder it keeps.
 - devsweep's own state directory and trash folders are never offered or removed, even if a rule or `project_roots` covers them.
-- Ctrl-C at the plan, a prompt or mid-run: the item in progress finishes or rolls back, nothing more starts, the summary prints, exit 130.
+- Ctrl-C at the plan or at the single `[y/N]` question: nothing is printed except `interrupted`, nothing is touched, exit 130. Ctrl-C mid-run (or at an `-i` question): the item in progress finishes or rolls back, nothing more starts, the summary prints, then `interrupted`, exit 130.
 
 Exit codes: `0` every selected item was done; `1` an error before any change (bad flags, no terminal and no `--yes`/`--dry-run`, unknown ID, refused `backup`, another run holds the lock); `2` partial (an item was skipped at re-check, failed, or a named item was excluded at plan time); `130` interrupted.
 
@@ -161,7 +161,7 @@ clean_timeout: 30m         # longest any one external command may run, Docker ex
 
 State is in `~/.local/state/devsweep` (or `$XDG_STATE_HOME/devsweep`), created with mode `0700` the first time devsweep writes there:
 
-- `log.jsonl`: one line before each action (`started`) and one after (`ok`, `failed`, `skipped`), so a run that stops halfway leaves a record.
+- `log.jsonl`: one line before each action (`result: started`) and one after (`result`: `ok`, `partial`, `error` or `declined`; `action`: `clean`, `trash`, `restore`, `purge`, `skip` or `fail`), so a run that stops halfway leaves a record.
 - `trash/`: entries moved from your home volume. Items on another volume go to a `.devsweep-trash` folder on that volume (the move is a rename and cannot cross volumes); `volumes.json` lets `trash list` find them.
 - `lock`: only one `clean`, `trash restore` or `trash purge` runs at a time. `--dry-run` takes no lock.
 

@@ -98,8 +98,9 @@ and inject a fake `execx.Runner` instead of calling real tools.
   providers, scan and the rest of the CLI only read.
 - Any test that deletes or moves something must run inside a
   `testfs.NewWorld(t)` home (`internal/testfs`): it gives a fake home and state
-  directory in a temp root and fails the test if anything outside the root
-  changed. Never point a test at your real home, and never run
+  directory in a temp root and fails the test if its canary tree (a sibling
+  temp tree) changed or if the parent directory's direct listing changed. It
+  does not watch the rest of the disk. Never point a test at your real home, and never run
   `devsweep clean`, `trash restore` or `trash purge` for real while developing
   (use `clean --dry-run`).
 - Fail closed: when a check cannot decide, skip the item with a reason.
