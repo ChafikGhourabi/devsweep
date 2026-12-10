@@ -112,18 +112,132 @@ func TestFreshProjectSkipped(t *testing.T) {
 	}
 }
 
-func TestGitDateWins(t *testing.T) {
-	home := tmp(t)
+func age(t *testing.T, p string, d time.Duration) {
+	t.Helper()
+	mt := now.Add(-d)
+	if err := os.Chtimes(p, mt, mt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// gitProject builds a project with a .git dir whose index and HEAD are aged.
+func gitProject(t *testing.T, home string, files, gitAge time.Duration) string {
+	t.Helper()
 	p := filepath.Join(home, "code", "app")
-	write(t, filepath.Join(p, "package.json"), "{}", 1*day)
-	mkdir(t, filepath.Join(p, ".git"))
+	write(t, filepath.Join(p, "package.json"), "{}", files)
+	write(t, filepath.Join(p, "src", "a.js"), "x", files)
+	write(t, filepath.Join(p, ".git", "index"), "x", gitAge)
+	write(t, filepath.Join(p, ".git", "HEAD"), "x", gitAge)
 	mkdir(t, filepath.Join(p, "node_modules"))
+	return p
+}
+
+func commitAt(p string, ago time.Duration) *execx.FakeRunner {
 	key := "git -C " + p + " log -1 --format=%ct"
-	ts := now.Add(-200 * day).Unix()
-	r := &execx.FakeRunner{Out: map[string][]byte{key: []byte(strconv.FormatInt(ts, 10) + "\n")}}
-	cs := collect(t, NewStale(nil, 90), env(home, r))
+	return &execx.FakeRunner{Out: map[string][]byte{key: []byte(strconv.FormatInt(now.Add(-ago).Unix(), 10) + "\n")}}
+}
+
+func TestGitStale(t *testing.T) {
+	home := tmp(t)
+	p := gitProject(t, home, 200*day, 200*day)
+	cs := collect(t, NewStale(nil, 90), env(home, commitAt(p, 200*day)))
 	if len(cs) != 1 || !strings.Contains(cs[0].Notes, "200 days") {
 		t.Fatalf("%+v", cs)
+	}
+}
+
+func TestUncommittedEditIsActivity(t *testing.T) {
+	home := tmp(t)
+	p := gitProject(t, home, 200*day, 200*day)
+	write(t, filepath.Join(p, "src", "a.js"), "x", 5*day)
+	if cs := collect(t, NewStale(nil, 90), env(home, commitAt(p, 200*day))); len(cs) != 0 {
+		t.Fatalf("%+v", cs)
+	}
+}
+
+func TestGitIndexIsActivity(t *testing.T) {
+	home := tmp(t)
+	p := gitProject(t, home, 200*day, 200*day)
+	age(t, filepath.Join(p, ".git", "index"), 2*day)
+	if cs := collect(t, NewStale(nil, 90), env(home, commitAt(p, 200*day))); len(cs) != 0 {
+		t.Fatalf("%+v", cs)
+	}
+}
+
+func TestGitFileWorktree(t *testing.T) {
+	home := tmp(t)
+	p := filepath.Join(home, "code", "app")
+	write(t, filepath.Join(p, "package.json"), "{}", 200*day)
+	write(t, filepath.Join(p, "src", "a.js"), "x", 200*day)
+	write(t, filepath.Join(p, ".git"), "gitdir: /elsewhere\n", 200*day)
+	age(t, filepath.Join(p, ".git"), 200*day)
+	mkdir(t, filepath.Join(p, "node_modules"))
+	cs := collect(t, NewStale(nil, 90), env(home, commitAt(p, 200*day)))
+	if len(cs) != 1 {
+		t.Fatalf("%+v", cs)
+	}
+}
+
+func TestSymlinkedMarkerIgnored(t *testing.T) {
+	home := tmp(t)
+	write(t, filepath.Join(home, "elsewhere", "package.json"), "{}", 200*day)
+	p := filepath.Join(home, "code", "app")
+	mkdir(t, p)
+	if err := os.Symlink(filepath.Join(home, "elsewhere", "package.json"), filepath.Join(p, "package.json")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(p, "src", "a.js"), "x", 200*day)
+	mkdir(t, filepath.Join(p, "node_modules"))
+	if cs := collect(t, NewStale(nil, 90), env(home, nil)); len(cs) != 0 {
+		t.Fatalf("%+v", cs)
+	}
+}
+
+func TestUnreadableFolderWarned(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read everything")
+	}
+	home := tmp(t)
+	root := filepath.Join(home, "code")
+	locked := filepath.Join(root, "locked")
+	mkdir(t, locked)
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	var reasons []string
+	e := audit.WithWarn(env(home, nil), func(r string) { reasons = append(reasons, r) })
+	_, _ = NewStale(nil, 90).Collect(context.Background(), e)
+	want := "not readable: " + locked
+	for _, r := range reasons {
+		if r == want {
+			return
+		}
+	}
+	t.Fatalf("want %q in %v", want, reasons)
+}
+
+func TestUnreadableInsideProjectIsNotStale(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read everything")
+	}
+	home := tmp(t)
+	p := filepath.Join(home, "code", "app")
+	write(t, filepath.Join(p, "package.json"), "{}", 200*day)
+	mkdir(t, filepath.Join(p, "node_modules"))
+	locked := filepath.Join(p, "locked")
+	mkdir(t, locked)
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	var reasons []string
+	e := audit.WithWarn(env(home, nil), func(r string) { reasons = append(reasons, r) })
+	if cs := collect(t, NewStale(nil, 90), e); len(cs) != 0 {
+		t.Fatalf("%+v", cs)
+	}
+	if len(reasons) == 0 {
+		t.Fatal("no warning")
 	}
 }
 

@@ -387,3 +387,17 @@ func TestNewestIncomplete(t *testing.T) {
 		t.Fatalf("got %v want %v", got, oldT)
 	}
 }
+
+func TestDevice(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dev, ok := Device(fi); !ok || dev == 0 {
+		t.Fatalf("dev=%d ok=%v", dev, ok)
+	}
+}
