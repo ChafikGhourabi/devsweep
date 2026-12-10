@@ -484,7 +484,7 @@ func (s *Store) List(ctx context.Context) ([]Info, error) {
 // overwrites: an existing original path (a dangling symlink included) fails
 // the restore before anything moves. For a pending entry (an interrupted
 // move) it restores the stored items that exist and reports the missing ones.
-func (s *Store) Restore(_ context.Context, id string) (Manifest, error) {
+func (s *Store) Restore(ctx context.Context, id string) (Manifest, error) {
 	dir, _, err := s.findEntry(id)
 	if err != nil {
 		return Manifest{}, err
@@ -492,6 +492,12 @@ func (s *Store) Restore(_ context.Context, id string) (Manifest, error) {
 	m, err := readManifest(dir, id)
 	if err != nil {
 		return Manifest{}, err
+	}
+	if m.Kind == KindDocker {
+		if s.Runner == nil {
+			return Manifest{}, errors.New("docker is not available")
+		}
+		return s.RestoreDockerVolume(ctx, s.Runner, id)
 	}
 	if m.Kind != KindPaths {
 		return Manifest{}, fmt.Errorf("cannot restore entry of kind %q here", m.Kind)

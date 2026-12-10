@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/ChafikGhourabi/devsweep/internal/audit"
+	"github.com/ChafikGhourabi/devsweep/internal/execx"
 	"github.com/ChafikGhourabi/devsweep/internal/rules"
 )
 
@@ -33,10 +34,10 @@ type dfLine struct {
 
 type dfVerbose struct {
 	Images []struct {
-		Repository, UniqueSize, Containers string
+		Repository, Tag, ID, UniqueSize, Containers string
 	}
 	Containers []struct {
-		State, Size string
+		ID, State, Size string
 	}
 	Volumes []struct {
 		Name, Links, Size string
@@ -99,35 +100,40 @@ func (provider) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, 
 	}
 
 	var dangling, unused, stopped int64
-	var nDangling, nUnused, nStopped int
+	var danglingIDs, unusedRefs, stoppedIDs []string
+	seen := map[string]bool{}
 	for _, im := range v.Images {
 		if im.Containers != "0" {
 			continue
 		}
 		if im.Repository == "<none>" {
+			if im.ID == "" || seen[im.ID] {
+				continue
+			}
+			seen[im.ID] = true
 			dangling += sizeOrZero(im.UniqueSize)
-			nDangling++
-		} else {
+			danglingIDs = append(danglingIDs, im.ID)
+		} else if im.Tag != "" && im.Tag != "<none>" {
 			unused += sizeOrZero(im.UniqueSize)
-			nUnused++
+			unusedRefs = append(unusedRefs, im.Repository+":"+im.Tag)
 		}
 	}
 	for _, c := range v.Containers {
-		if c.State == "exited" || c.State == "created" || c.State == "dead" {
+		if c.ID != "" && (c.State == "exited" || c.State == "created" || c.State == "dead") {
 			stopped += sizeOrZero(c.Size)
-			nStopped++
+			stoppedIDs = append(stoppedIDs, c.ID)
 		}
 	}
 
 	out := []audit.Candidate{
 		{Suffix: "build-cache", Name: "Docker build cache", Risk: rules.Safe, Bytes: cache,
 			Clean: []string{"docker", "builder", "prune", "-f"}},
-		{Suffix: "dangling-images", Name: fmt.Sprintf("Docker untagged images (%d)", nDangling), Risk: rules.Safe, Bytes: dangling,
-			Clean: []string{"docker", "image", "prune", "-f"}},
-		{Suffix: "unused-images", Name: fmt.Sprintf("Docker unused images (%d)", nUnused), Risk: rules.Review, Bytes: unused,
-			Clean: []string{"docker", "image", "prune", "-a", "-f"}, Notes: "Pulled again or rebuilt when next needed"},
-		{Suffix: "stopped-containers", Name: fmt.Sprintf("Docker stopped containers (%d)", nStopped), Risk: rules.Review, Bytes: stopped,
-			Clean: []string{"docker", "container", "prune", "-f"}},
+		{Suffix: "dangling-images", Name: fmt.Sprintf("Docker untagged images (%d)", len(danglingIDs)), Risk: rules.Safe, Bytes: dangling,
+			Clean: []string{"docker", "image", "rm"}, Targets: danglingIDs},
+		{Suffix: "unused-images", Name: fmt.Sprintf("Docker unused images (%d)", len(unusedRefs)), Risk: rules.Review, Bytes: unused,
+			Clean: []string{"docker", "image", "rm"}, Targets: unusedRefs, Notes: "Pulled again or rebuilt when next needed"},
+		{Suffix: "stopped-containers", Name: fmt.Sprintf("Docker stopped containers (%d)", len(stoppedIDs)), Risk: rules.Review, Bytes: stopped,
+			Clean: []string{"docker", "rm"}, Targets: stoppedIDs},
 	}
 	var vols []audit.Candidate
 	for _, vol := range v.Volumes {
@@ -139,7 +145,7 @@ func (provider) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, 
 		}
 		vols = append(vols, audit.Candidate{
 			Suffix: "volume/" + vol.Name, Name: "Docker volume " + vol.Name, Risk: rules.Backup,
-			Bytes: sizeOrZero(vol.Size), Clean: []string{},
+			Bytes: sizeOrZero(vol.Size), Clean: []string{}, Targets: []string{vol.Name},
 			Notes: "Not used by any container; exported to the trash before removal",
 		})
 	}
@@ -147,9 +153,76 @@ func (provider) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, 
 	out = append(out, vols...)
 	kept := out[:0]
 	for _, c := range out {
-		if c.Bytes > 0 {
+		if c.Bytes > 0 && (c.Suffix == "build-cache" || len(c.Targets) > 0) {
 			kept = append(kept, c)
 		}
 	}
 	return kept, nil
+}
+
+// refLive reports whether an image reference exists and no container (running
+// or not) was created from it.
+func refLive(ctx context.Context, run execx.Runner, ref string) (bool, error) {
+	if _, err := run.Run(ctx, "docker", "image", "inspect", ref); err != nil {
+		return false, ctxErr(ctx, err)
+	}
+	out, err := run.Run(ctx, "docker", "ps", "-a", "--filter", "ancestor="+ref, "-q")
+	if err != nil {
+		return false, fmt.Errorf("docker ps: %w", err)
+	}
+	return len(bytes.TrimSpace(out)) == 0, nil
+}
+
+// ctxErr returns the context's error when it ended, nil otherwise: a failed
+// inspect then means "absent", but an interrupted one means "unknown".
+func ctxErr(ctx context.Context, _ error) error { return ctx.Err() }
+
+func stoppedLive(ctx context.Context, run execx.Runner, id string) (bool, error) {
+	out, err := run.Run(ctx, "docker", "ps", "-a", "--filter", "id="+id,
+		"--filter", "status=exited", "--filter", "status=created", "--filter", "status=dead", "-q")
+	if err != nil {
+		return false, fmt.Errorf("docker ps: %w", err)
+	}
+	return len(bytes.TrimSpace(out)) > 0, nil
+}
+
+func volumeLive(ctx context.Context, run execx.Runner, name string) (bool, error) {
+	if _, err := run.Run(ctx, "docker", "volume", "inspect", name); err != nil {
+		return false, ctxErr(ctx, err)
+	}
+	out, err := run.Run(ctx, "docker", "ps", "-a", "--filter", "volume="+name, "-q")
+	if err != nil {
+		return false, fmt.Errorf("docker ps: %w", err)
+	}
+	return len(bytes.TrimSpace(out)) == 0, nil
+}
+
+// Recheck keeps the targets that still exist and are still unused, so clean
+// removes only what is safe at the moment it acts.
+func (provider) Recheck(ctx context.Context, env audit.Env, it audit.Item) (audit.Recheck, error) {
+	suffix := strings.TrimPrefix(it.ID, "docker/")
+	var live func(context.Context, execx.Runner, string) (bool, error)
+	switch {
+	case suffix == "build-cache":
+		return audit.Recheck{}, nil
+	case suffix == "dangling-images", suffix == "unused-images":
+		live = refLive
+	case suffix == "stopped-containers":
+		live = stoppedLive
+	case strings.HasPrefix(suffix, "volume/"):
+		live = volumeLive
+	default:
+		return audit.Recheck{}, fmt.Errorf("unknown docker item %s", it.ID)
+	}
+	keep := []string{}
+	for _, t := range it.Targets {
+		ok, err := live(ctx, env.Runner, t)
+		if err != nil {
+			return audit.Recheck{}, err
+		}
+		if ok {
+			keep = append(keep, t)
+		}
+	}
+	return audit.Recheck{Targets: keep}, nil
 }

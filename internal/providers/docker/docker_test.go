@@ -73,9 +73,9 @@ func TestDockerCandidates(t *testing.T) {
 	}
 	exp := []want{
 		{"build-cache", "Docker build cache", rules.Safe, 2500000000, "docker builder prune -f"},
-		{"dangling-images", "Docker untagged images (2)", rules.Safe, 150000000, "docker image prune -f"},
-		{"unused-images", "Docker unused images (2)", rules.Review, 1500000000, "docker image prune -a -f"},
-		{"stopped-containers", "Docker stopped containers (2)", rules.Review, 3500, "docker container prune -f"},
+		{"dangling-images", "Docker untagged images (2)", rules.Safe, 150000000, "docker image rm"},
+		{"unused-images", "Docker unused images (2)", rules.Review, 1500000000, "docker image rm"},
+		{"stopped-containers", "Docker stopped containers (2)", rules.Review, 3500, "docker rm"},
 		{"volume/a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
 			"Docker volume a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90", rules.Backup, 20000000, ""},
 		{"volume/demo_db_data", "Docker volume demo_db_data", rules.Backup, 100000000, ""},
@@ -221,8 +221,8 @@ func TestDockerInfoTimeoutIsError(t *testing.T) {
 func TestDockerStoppedStates(t *testing.T) {
 	env, r := newEnv(t)
 	r.Out[dfvKey] = []byte(`{"Images":[],"Volumes":[],"Containers":[
-{"State":"exited","Size":"1MB"},{"State":"created","Size":"2MB"},{"State":"dead","Size":"4MB"},
-{"State":"paused","Size":"8MB"},{"State":"restarting","Size":"16MB"},{"State":"running","Size":"32MB"}]}`)
+{"ID":"a1","State":"exited","Size":"1MB"},{"ID":"a2","State":"created","Size":"2MB"},{"ID":"a3","State":"dead","Size":"4MB"},
+{"ID":"a4","State":"paused","Size":"8MB"},{"ID":"a5","State":"restarting","Size":"16MB"},{"ID":"a6","State":"running","Size":"32MB"}]}`)
 	cands, err := New().Collect(context.Background(), env)
 	if err != nil {
 		t.Fatal(err)
@@ -236,4 +236,103 @@ func TestDockerStoppedStates(t *testing.T) {
 		}
 	}
 	t.Fatalf("no stopped-containers candidate: %+v", cands)
+}
+
+func candByID(t *testing.T, suffix string) audit.Candidate {
+	t.Helper()
+	env, _ := newEnv(t)
+	cands, err := New().Collect(context.Background(), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cands {
+		if c.Suffix == suffix {
+			return c
+		}
+	}
+	t.Fatalf("no candidate %s", suffix)
+	return audit.Candidate{}
+}
+
+func TestDockerTargets(t *testing.T) {
+	if got := candByID(t, "dangling-images").Targets; fmt.Sprint(got) != "[sha256:dddd sha256:eeee]" {
+		t.Errorf("dangling %v", got)
+	}
+	if got := candByID(t, "unused-images").Targets; fmt.Sprint(got) != "[example/app:latest example/web:1.0]" {
+		t.Errorf("unused %v", got)
+	}
+	if got := candByID(t, "stopped-containers").Targets; fmt.Sprint(got) != "[c0ffee01 c0ffee02]" {
+		t.Errorf("stopped %v", got)
+	}
+	v := candByID(t, "volume/demo_db_data")
+	if fmt.Sprint(v.Targets) != "[demo_db_data]" || len(v.Clean) != 0 {
+		t.Errorf("volume %+v", v)
+	}
+	if len(candByID(t, "build-cache").Targets) != 0 {
+		t.Error("build cache has targets")
+	}
+}
+
+func recheck(t *testing.T, r *execx.FakeRunner, id string, targets ...string) []string {
+	t.Helper()
+	env, _ := newEnv(t)
+	env.Runner = r
+	rc, err := New().(audit.Rechecker).Recheck(context.Background(), env, audit.Item{ID: id, Targets: targets})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rc.Targets
+}
+
+func TestDockerRecheckImages(t *testing.T) {
+	r := &execx.FakeRunner{
+		Out: map[string][]byte{
+			"docker image inspect a:1":              nil,
+			"docker image inspect c:3":              nil,
+			"docker ps -a --filter ancestor=a:1 -q": []byte("deadbeef\n"),
+			"docker ps -a --filter ancestor=c:3 -q": nil,
+		},
+		Err: map[string]error{"docker image inspect b:2": errors.New("no such image")},
+	}
+	got := recheck(t, r, "docker/unused-images", "a:1", "b:2", "c:3")
+	if fmt.Sprint(got) != "[c:3]" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestDockerRecheckContainerStarted(t *testing.T) {
+	const f = "docker ps -a --filter id=%s --filter status=exited --filter status=created --filter status=dead -q"
+	r := &execx.FakeRunner{Out: map[string][]byte{
+		fmt.Sprintf(f, "c1"): []byte("c1\n"),
+		fmt.Sprintf(f, "c2"): nil, // started again
+	}}
+	got := recheck(t, r, "docker/stopped-containers", "c1", "c2")
+	if fmt.Sprint(got) != "[c1]" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestDockerRecheckVolumeInUse(t *testing.T) {
+	r := &execx.FakeRunner{Out: map[string][]byte{
+		"docker volume inspect v1":           nil,
+		"docker ps -a --filter volume=v1 -q": []byte("abc\n"),
+		"docker volume inspect v2":           nil,
+		"docker ps -a --filter volume=v2 -q": nil,
+	}}
+	if got := recheck(t, r, "docker/volume/v1", "v1"); len(got) != 0 {
+		t.Fatalf("in use volume kept: %v", got)
+	}
+	if got := recheck(t, r, "docker/volume/v2", "v2"); fmt.Sprint(got) != "[v2]" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestDockerRecheckErrorsFailClosed(t *testing.T) {
+	r := &execx.FakeRunner{Out: map[string][]byte{"docker image inspect a:1": nil}}
+	env, _ := newEnv(t)
+	env.Runner = r
+	_, err := New().(audit.Rechecker).Recheck(context.Background(), env, audit.Item{ID: "docker/unused-images", Targets: []string{"a:1"}})
+	if err == nil {
+		t.Fatal("expected error when docker ps fails")
+	}
 }
