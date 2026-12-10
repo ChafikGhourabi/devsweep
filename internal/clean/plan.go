@@ -12,6 +12,7 @@ import (
 	"github.com/ChafikGhourabi/devsweep/internal/execx"
 	"github.com/ChafikGhourabi/devsweep/internal/rules"
 	"github.com/ChafikGhourabi/devsweep/internal/runlog"
+	"github.com/ChafikGhourabi/devsweep/internal/volume"
 )
 
 // Action is the one thing clean does to an item.
@@ -46,6 +47,10 @@ type Engine struct {
 	Protected []string
 	RunID     string
 	Now       func() time.Time
+	// CleanTimeout bounds each clean command; zero means 30 minutes.
+	CleanTimeout time.Duration
+
+	sample func([]string) ([]volume.Probe, error) // nil: volume.Sample
 }
 
 // Options choose what to clean: by IDs, else by Level (rules.Safe by default,
