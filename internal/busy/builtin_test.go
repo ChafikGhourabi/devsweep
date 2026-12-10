@@ -2,7 +2,7 @@ package busy
 
 import (
 	"context"
-	"errors"
+	"os/exec"
 	"testing"
 
 	"github.com/ChafikGhourabi/devsweep/internal/execx"
@@ -21,6 +21,9 @@ func TestBuiltinBusyPatterns(t *testing.T) {
 		{"claude-desktop-vm", "/Users/u/Library/Application Support/Other/claude.app/Contents/MacOS/claude --verbose", false},
 		{"vscode-cache", "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Renderer).app/Contents/MacOS/Code Helper (Renderer) --type=renderer", true},
 		{"vscode-cache", "/usr/share/code/code --type=zygote", true},
+		{"vscode-cache", "/opt/visual-studio-code/code --type=renderer", true},
+		{"vscode-cache", "/home/u/VSCode-linux-x64/code --type=zygote", true},
+		{"vscode-cache", "/usr/share/code/code --no-sandbox", true},
 		{"vscode-cache", "node /Users/u/code/app/server.js", false},
 		{"cursor-cache", "/Applications/Cursor.app/Contents/Frameworks/Cursor Helper (Renderer).app/Contents/MacOS/Cursor Helper (Renderer) --type=renderer", true},
 		{"cursor-cache", "/usr/bin/less /Users/u/cursor-notes.txt", false},
@@ -45,7 +48,7 @@ func TestBuiltinBusyPatterns(t *testing.T) {
 				"ps -A -o args=":                       []byte(tc.line + "\n"),
 				"lsof -nP -iTCP:37777 -sTCP:LISTEN -t": []byte(""),
 			},
-			Err: map[string]error{"lsof -nP -iTCP:37777 -sTCP:LISTEN -t": errors.New("exit status 1")},
+			Err: map[string]error{"lsof -nP -iTCP:37777 -sTCP:LISTEN -t": &exec.ExitError{}},
 		}
 		busy, reason := Checker{Runner: f}.Check(context.Background(), r.Busy)
 		if busy != tc.match {

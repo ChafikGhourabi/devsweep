@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -58,7 +59,7 @@ func TestBusyFailClosed(t *testing.T) {
 		t.Fatalf("ps error: %v %q", b, reason)
 	}
 
-	exit1 := errors.New("exit status 1")
+	exit1 := &exec.ExitError{}
 	f = &execx.FakeRunner{Out: map[string][]byte{lsofKey: []byte("")}, Err: map[string]error{lsofKey: exit1}}
 	if b, reason := (Checker{Runner: f}).Check(ctx, port); b {
 		t.Fatalf("exit 1 with empty output is not busy: %q", reason)
@@ -68,6 +69,20 @@ func TestBusyFailClosed(t *testing.T) {
 	b, reason = Checker{Runner: f}.Check(ctx, port)
 	if !b || !strings.HasPrefix(reason, "could not check port 37777:") {
 		t.Fatalf("error with output: %v %q", b, reason)
+	}
+
+	for _, e := range []error{errors.New("fork/exec lsof: permission denied"), errors.New("exit status 1")} {
+		f = &execx.FakeRunner{Out: map[string][]byte{lsofKey: []byte("")}, Err: map[string]error{lsofKey: e}}
+		b, reason = Checker{Runner: f}.Check(ctx, port)
+		if !b || !strings.HasPrefix(reason, "could not check port 37777:") {
+			t.Fatalf("non-ExitError %v: %v %q", e, b, reason)
+		}
+	}
+
+	f = &execx.FakeRunner{Out: map[string][]byte{"ps -A -o args=": []byte("  \n")}}
+	b, reason = Checker{Runner: f}.Check(ctx, rules.BusySpec{Processes: []string{"x"}})
+	if !b || reason != "could not check running processes: empty output" {
+		t.Fatalf("empty ps: %v %q", b, reason)
 	}
 
 	for _, e := range []error{context.DeadlineExceeded, context.Canceled} {

@@ -20,7 +20,7 @@
     - path: "~/.config/Code/logs"
       os: [linux]
   busy:
-    processes: ["Visual Studio Code.app", "/share/code/code"]
+    processes: ["Visual Studio Code.app", "/share/code/code", "/opt/visual-studio-code/code", "/VSCode-linux-x64/code"]
 
 - id: cursor-cache
   name: Cursor cache
