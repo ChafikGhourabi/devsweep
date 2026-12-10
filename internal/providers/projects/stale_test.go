@@ -134,7 +134,10 @@ func gitProject(t *testing.T, home string, files, gitAge time.Duration) string {
 
 func commitAt(p string, ago time.Duration) *execx.FakeRunner {
 	key := "git -C " + p + " log -1 --format=%ct"
-	return &execx.FakeRunner{Out: map[string][]byte{key: []byte(strconv.FormatInt(now.Add(-ago).Unix(), 10) + "\n")}}
+	return &execx.FakeRunner{Out: map[string][]byte{
+		key: []byte(strconv.FormatInt(now.Add(-ago).Unix(), 10) + "\n"),
+		"git -C " + p + " ls-files -- node_modules": {},
+	}}
 }
 
 func TestGitStale(t *testing.T) {
@@ -489,7 +492,7 @@ func TestNoGitWithoutCommandLineTools(t *testing.T) {
 	e := env(home, r)
 	e.GOOS = "darwin"
 	cs := collect(t, NewStale(nil, 90), e)
-	if len(cs) != 1 { // mtime fallback still finds the stale project
+	if len(cs) != 0 { // inside a repo, git is needed to prove the folder is untracked
 		t.Fatalf("%+v", cs)
 	}
 	for _, c := range r.Calls {
@@ -574,5 +577,110 @@ func TestOutsideHomeSuffixCannotCollideWithHome(t *testing.T) {
 	}
 	if len(cs) != 2 {
 		t.Fatalf("%+v", cs)
+	}
+}
+
+func staleRepo(t *testing.T, home string) string {
+	t.Helper()
+	p := filepath.Join(home, "code", "app")
+	write(t, filepath.Join(p, "package.json"), "{}", 200*day)
+	mkdir(t, filepath.Join(p, ".git"))
+	mkdir(t, filepath.Join(p, "node_modules"))
+	mkdir(t, filepath.Join(p, "build"))
+	return p
+}
+
+func lsKey(p, a string) string { return "git -C " + p + " ls-files -- " + a }
+
+func TestStaleScopeIsScanRoot(t *testing.T) {
+	home := tmp(t)
+	r1, r2 := filepath.Join(home, "code"), filepath.Join(home, "work")
+	for _, r := range []string{r1, r2} {
+		write(t, filepath.Join(r, "app", "package.json"), "{}", 200*day)
+		mkdir(t, filepath.Join(r, "app", "node_modules"))
+	}
+	cs := collect(t, NewStale([]string{r1, r2}, 90), env(home, nil))
+	if len(cs) != 2 {
+		t.Fatalf("%+v", cs)
+	}
+	want := map[string]string{"code/app": r1, "work/app": r2}
+	for _, c := range cs {
+		if c.Scope != want[c.Suffix] {
+			t.Errorf("%s scope %q, want %q", c.Suffix, c.Scope, want[c.Suffix])
+		}
+	}
+}
+
+func TestStaleOffersGitIgnoredBuildFolder(t *testing.T) {
+	home := tmp(t)
+	p := staleRepo(t, home)
+	r := &execx.FakeRunner{Out: map[string][]byte{lsKey(p, "node_modules"): {}, lsKey(p, "build"): {}}}
+	cs := collect(t, NewStale(nil, 90), env(home, r))
+	if len(cs) != 1 || len(cs[0].Paths) != 2 {
+		t.Fatalf("%+v", cs)
+	}
+}
+
+func TestStaleSkipsTrackedBuildFolder(t *testing.T) {
+	home := tmp(t)
+	p := staleRepo(t, home)
+	r := &execx.FakeRunner{Out: map[string][]byte{lsKey(p, "node_modules"): {}, lsKey(p, "build"): []byte("build/x.go\n")}}
+	cs := collect(t, NewStale(nil, 90), env(home, r))
+	if len(cs) != 1 || len(cs[0].Paths) != 1 || cs[0].Paths[0] != filepath.Join(p, "node_modules") {
+		t.Fatalf("%+v", cs)
+	}
+	if strings.Contains(cs[0].Name, "build") {
+		t.Errorf("name %q", cs[0].Name)
+	}
+}
+
+func TestStaleGitFailureNotOffered(t *testing.T) {
+	home := tmp(t)
+	p := staleRepo(t, home)
+	r := &execx.FakeRunner{
+		Out: map[string][]byte{lsKey(p, "node_modules"): {}},
+		Err: map[string]error{lsKey(p, "build"): errors.New("boom")},
+	}
+	var reasons []string
+	e := audit.WithWarn(env(home, r), func(s string) { reasons = append(reasons, s) })
+	cs := collect(t, NewStale(nil, 90), e)
+	if len(cs) != 1 || len(cs[0].Paths) != 1 {
+		t.Fatalf("%+v", cs)
+	}
+	if want := "could not check git: " + filepath.Join(p, "build"); len(reasons) != 1 || reasons[0] != want {
+		t.Fatalf("reasons %v, want %q", reasons, want)
+	}
+
+	// no .git anywhere: offered without calling git
+	home2 := tmp(t)
+	q := filepath.Join(home2, "code", "app")
+	write(t, filepath.Join(q, "package.json"), "{}", 200*day)
+	mkdir(t, filepath.Join(q, "node_modules"))
+	r2 := &execx.FakeRunner{}
+	if cs := collect(t, NewStale(nil, 90), env(home2, r2)); len(cs) != 1 {
+		t.Fatalf("%+v", cs)
+	}
+	for _, c := range r2.Calls {
+		if strings.Contains(c, "ls-files") {
+			t.Errorf("git called: %s", c)
+		}
+	}
+
+	// ancestor repo, git unavailable: not offered, same reason
+	home3 := tmp(t)
+	mkdir(t, filepath.Join(home3, "code", ".git"))
+	w := filepath.Join(home3, "code", "sub", "app")
+	write(t, filepath.Join(w, "package.json"), "{}", 200*day)
+	mkdir(t, filepath.Join(w, "node_modules"))
+	r3 := &execx.FakeRunner{Err: map[string]error{"xcode-select -p": errors.New("exit 2")}}
+	e3 := env(home3, r3)
+	e3.GOOS = "darwin"
+	reasons = nil
+	e3 = audit.WithWarn(e3, func(s string) { reasons = append(reasons, s) })
+	if cs := collect(t, NewStale(nil, 90), e3); len(cs) != 0 {
+		t.Fatalf("%+v", cs)
+	}
+	if want := "could not check git: " + filepath.Join(w, "node_modules"); len(reasons) != 1 || reasons[0] != want {
+		t.Fatalf("reasons %v, want %q", reasons, want)
 	}
 }

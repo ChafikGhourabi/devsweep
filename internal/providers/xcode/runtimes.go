@@ -86,3 +86,8 @@ func (runtimes) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, 
 	}
 	return out, nil
 }
+
+// Recheck re-reads the item just before clean acts on it.
+func (p runtimes) Recheck(ctx context.Context, env audit.Env, it audit.Item) (audit.Recheck, error) {
+	return audit.RecheckByCollect(ctx, env, p, it)
+}

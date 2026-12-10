@@ -146,7 +146,7 @@ func (avds) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, erro
 		}
 		c := audit.Candidate{
 			Suffix: name, Name: label, Risk: rules.Review,
-			Paths: []string{dir},
+			Paths: []string{dir}, Scope: root,
 			Clean: []string{"avdmanager", "delete", "avd", "-n", name},
 			Notes: "Snapshots and installed apps are lost; recreate it in Device Manager",
 		}
@@ -159,4 +159,9 @@ func (avds) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, erro
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Suffix < out[j].Suffix })
 	return out, nil
+}
+
+// Recheck re-reads the item just before clean acts on it.
+func (p avds) Recheck(ctx context.Context, env audit.Env, it audit.Item) (audit.Recheck, error) {
+	return audit.RecheckByCollect(ctx, env, p, it)
 }

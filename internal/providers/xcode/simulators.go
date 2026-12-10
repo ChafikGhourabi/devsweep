@@ -90,6 +90,10 @@ func runtimeLabel(key string) string {
 	return p + " " + v
 }
 
+func devicesRoot(env audit.Env) string {
+	return filepath.Join(env.Home, "Library/Developer/CoreSimulator/Devices")
+}
+
 func (simulators) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, error) {
 	if !audit.DevToolsAvailable(ctx, env) {
 		return nil, audit.ErrNotFound
@@ -98,7 +102,7 @@ func (simulators) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate
 	if err != nil {
 		return nil, err
 	}
-	root := filepath.Join(env.Home, "Library/Developer/CoreSimulator/Devices")
+	root := devicesRoot(env)
 	type unavail struct{ dir, udid string }
 	groupBusy := false
 	var unavailable []unavail
@@ -124,6 +128,7 @@ func (simulators) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate
 			Name:   fmt.Sprintf("Simulator: %s (%s)", d.Name, runtimeLabel(d.runtimeKey)),
 			Risk:   rules.Review,
 			Paths:  []string{dir},
+			Scope:  root,
 			Clean:  []string{"xcrun", "simctl", "delete", d.UDID},
 			Notes:  "Apps and data installed on this simulator are lost",
 		}
@@ -149,6 +154,7 @@ func (simulators) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate
 			Name:   fmt.Sprintf("Simulators on removed runtimes (%d)", len(unavailable)),
 			Risk:   rules.Safe,
 			Paths:  dirs,
+			Scope:  root,
 			Clean:  clean,
 			Notes:  "Their runtime is gone; they can never boot again",
 		}
@@ -158,4 +164,9 @@ func (simulators) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate
 		out = append([]audit.Candidate{group}, out...)
 	}
 	return out, nil
+}
+
+// Recheck re-reads the item just before clean acts on it.
+func (p simulators) Recheck(ctx context.Context, env audit.Env, it audit.Item) (audit.Recheck, error) {
+	return audit.RecheckByCollect(ctx, env, p, it)
 }

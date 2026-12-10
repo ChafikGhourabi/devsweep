@@ -283,3 +283,54 @@ func TestRuntimesBusyWhenDeviceBooting(t *testing.T) {
 		t.Fatalf("got %+v", cands)
 	}
 }
+
+func TestSimulatorScope(t *testing.T) {
+	e := env(t, nil)
+	e.Runner = &execx.FakeRunner{Out: map[string][]byte{devicesKey: fixture(t, "devices.json", e.Home)}}
+	cands, err := NewSimulators().Collect(context.Background(), e)
+	if err != nil || len(cands) == 0 {
+		t.Fatalf("%v %v", cands, err)
+	}
+	want := filepath.Join(e.Home, "Library/Developer/CoreSimulator/Devices")
+	for _, c := range cands {
+		if c.Scope != want {
+			t.Errorf("%s scope %q", c.Suffix, c.Scope)
+		}
+	}
+}
+
+func TestSimulatorRecheckBusy(t *testing.T) {
+	e := env(t, nil)
+	fr := &execx.FakeRunner{Out: map[string][]byte{devicesKey: fixture(t, "devices.json", e.Home)}}
+	e.Runner = fr
+	p := NewSimulators()
+	cands, _ := p.Collect(context.Background(), e)
+	var it audit.Item
+	for _, c := range cands {
+		if c.Suffix == "AAAA-1111" {
+			it = audit.Item{ID: "xcode-simulators/AAAA-1111"}
+		}
+	}
+	rc := p.(audit.Rechecker)
+	got, err := rc.Recheck(context.Background(), e, it)
+	if err != nil || got.Busy {
+		t.Fatalf("%+v %v", got, err)
+	}
+	fr.Out[devicesKey] = []byte(strings.ReplaceAll(string(fr.Out[devicesKey]), `"state":"Shutdown"`, `"state":"Booted"`))
+	got, err = rc.Recheck(context.Background(), e, it)
+	if err != nil || !got.Busy {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+func TestRuntimeRecheckGone(t *testing.T) {
+	e := env(t, nil)
+	e.Runner = &execx.FakeRunner{Out: map[string][]byte{runtimesKey: fixture(t, "runtimes.json", e.Home), devicesKey: []byte(`{"devices":{}}`)}}
+	rc := NewRuntimes().(audit.Rechecker)
+	if _, err := rc.Recheck(context.Background(), e, audit.Item{ID: "xcode-runtimes/11111111-AAAA"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rc.Recheck(context.Background(), e, audit.Item{ID: "xcode-runtimes/nope"}); !errors.Is(err, audit.ErrGone) {
+		t.Fatalf("got %v", err)
+	}
+}
