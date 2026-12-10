@@ -28,13 +28,26 @@ type tarRunner struct {
 	mode        string // ok, none, empty, truncated
 	cancel      context.CancelFunc
 	cancelAfter bool // cancel after writing the tar, return success
-	cancelFail  bool // cancel and fail before the tar is written
+	runCalled   bool
+	runErr      error // docker run fails with this
+	cancelFail  bool  // cancel and fail before the tar is written
 	entryDir    string
 	atRm        string // manifest state seen when docker volume rm ran
+	ctxSeen     map[string]ctxInfo
+}
+
+type ctxInfo struct {
+	err         error
+	hasDeadline bool
 }
 
 func (r *tarRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	key := strings.Join(append([]string{name}, args...), " ")
+	if r.ctxSeen == nil {
+		r.ctxSeen = map[string]ctxInfo{}
+	}
+	_, dl := ctx.Deadline()
+	r.ctxSeen[key] = ctxInfo{ctx.Err(), dl}
 	if name == "docker" && len(args) > 0 && args[0] == "volume" && len(args) > 1 && args[1] == "rm" {
 		if b, err := os.ReadFile(filepath.Join(r.entryDir, "manifest.json")); err == nil {
 			r.atRm = string(b)
@@ -42,6 +55,7 @@ func (r *tarRunner) Run(ctx context.Context, name string, args ...string) ([]byt
 	}
 	if name == "docker" && len(args) > 0 && args[0] == "run" && strings.Contains(key, "tar -C /v -cf") {
 		r.Calls = append(r.Calls, key)
+		r.runCalled = true
 		for _, a := range args {
 			if strings.HasSuffix(a, ":/out") {
 				r.entryDir = strings.TrimSuffix(a, ":/out")
@@ -50,6 +64,9 @@ func (r *tarRunner) Run(ctx context.Context, name string, args ...string) ([]byt
 		if r.cancelFail {
 			r.cancel()
 			return nil, context.Canceled
+		}
+		if r.runErr != nil {
+			return nil, r.runErr
 		}
 		if err := r.write(); err != nil {
 			return nil, err
@@ -69,6 +86,21 @@ func (r *tarRunner) write() error {
 		return nil
 	case "empty":
 		return os.WriteFile(p, nil, 0o600)
+	case "noentries", "dotonly":
+		f, err := os.Create(p)
+		if err != nil {
+			return err
+		}
+		tw := tar.NewWriter(f)
+		if r.mode == "dotonly" {
+			if err := tw.WriteHeader(&tar.Header{Name: "./", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+				return err
+			}
+		}
+		if err := tw.Close(); err != nil {
+			return err
+		}
+		return f.Close()
 	}
 	f, err := os.Create(p)
 	if err != nil {
@@ -132,7 +164,7 @@ func TestExportDockerVolumeOK(t *testing.T) {
 		"freespace",
 		"docker image inspect busybox",
 		volInspect,
-		"docker run --rm -v vol1:/v:ro -v " + dir + ":/out busybox tar -C /v -cf /out/volume.tar .",
+		"docker run --rm --pull never --network none --name devsweep-export-" + id + " -v vol1:/v:ro -v " + dir + ":/out busybox tar -C /v -cf /out/volume.tar .",
 		volRm,
 	}, "\n")
 	if calls(r) != want {
@@ -174,7 +206,7 @@ func TestExportNeedsHelperImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "docker run --rm -v vol1:/v:ro -v " + filepath.Join(w.State, "trash", id) + ":/out alpine tar -C /v -cf /out/volume.tar ."
+	want := "docker run --rm --pull never --network none --name devsweep-export-" + id + " -v vol1:/v:ro -v " + filepath.Join(w.State, "trash", id) + ":/out alpine tar -C /v -cf /out/volume.tar ."
 	if !strings.Contains(calls(r), want) {
 		t.Fatalf("calls: %s", calls(r))
 	}
@@ -190,7 +222,7 @@ func TestExportNotEnoughSpace(t *testing.T) {
 }
 
 func TestExportVerifyFails(t *testing.T) {
-	for _, mode := range []string{"none", "empty", "truncated"} {
+	for _, mode := range []string{"none", "empty", "truncated", "noentries", "dotonly"} {
 		s, r, w := newVolEnv(t, 1<<30)
 		r.mode = mode
 		_, err := s.ExportDockerVolume(context.Background(), r, volItem())
@@ -206,6 +238,52 @@ func TestExportVerifyFails(t *testing.T) {
 		}
 		if ents, _ := os.ReadDir(filepath.Join(w.State, "trash")); len(ents) != 0 {
 			t.Errorf("%s: trash not empty: %v", mode, ents)
+		}
+	}
+}
+
+func TestExportEmptyArchiveRejected(t *testing.T) {
+	s, r, _ := newVolEnv(t, 1<<30)
+	r.mode = "noentries"
+	_, err := s.ExportDockerVolume(context.Background(), r, volItem())
+	wantErr(t, err, "export could not be verified: empty archive")
+	if strings.Contains(calls(r), volRm) || exists(r.entryDir) {
+		t.Fatalf("calls %s", calls(r))
+	}
+	// A zero-byte item may legitimately export an empty archive.
+	s, r, _ = newVolEnv(t, 1<<30)
+	r.mode = "noentries"
+	it := volItem()
+	it.Bytes = 0
+	if _, err := s.ExportDockerVolume(context.Background(), r, it); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExportRunFailureRemovesContainer(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		s, r, _ := newVolEnv(t, 1<<30)
+		ctx, c := context.WithCancel(context.Background())
+		if cancel {
+			r.cancel, r.cancelFail = c, true
+		} else {
+			r.runErr = errors.New("boom")
+		}
+		_, err := s.ExportDockerVolume(ctx, r, volItem())
+		c()
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		name := "devsweep-export-" + filepath.Base(r.entryDir)
+		rm := "docker rm -f " + name
+		if !strings.Contains(calls(r), rm) {
+			t.Errorf("cancel=%v: no %q in %s", cancel, rm, calls(r))
+		}
+		if info := r.ctxSeen[rm]; info.err != nil {
+			t.Errorf("cancel=%v: container removal ran on a cancelled ctx", cancel)
+		}
+		if exists(r.entryDir) {
+			t.Error("entry kept")
 		}
 	}
 }
@@ -255,6 +333,9 @@ func TestExportSurvivesCancel(t *testing.T) {
 	if !strings.Contains(calls(r), volRm) {
 		t.Errorf("volume not removed: %s", calls(r))
 	}
+	if ci := r.ctxSeen[volRm]; ci.err != nil || !ci.hasDeadline {
+		t.Errorf("volume rm ctx: %+v", ci)
+	}
 	if m, err := s.Manifest(id); err != nil || m.State != stateComplete {
 		t.Fatalf("manifest %+v %v", m, err)
 	}
@@ -269,6 +350,21 @@ func TestExportSurvivesCancel(t *testing.T) {
 	}
 	if strings.Contains(calls(r), volRm) || exists(r.entryDir) {
 		t.Errorf("calls %s entry kept %v", calls(r), exists(r.entryDir))
+	}
+}
+
+func TestExportInspectAfterRmSurvivesCancel(t *testing.T) {
+	s, r, _ := newVolEnv(t, 1<<30)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r.cancel, r.cancelAfter = cancel, true
+	r.Err[volRm] = errors.New("busy")
+	r.Out[volExists] = nil
+	if _, err := s.ExportDockerVolume(ctx, r, volItem()); err == nil {
+		t.Fatal("expected error")
+	}
+	if ci := r.ctxSeen[volExists]; ci.err != nil || !ci.hasDeadline {
+		t.Errorf("post-rm inspect ctx: %+v", ci)
 	}
 }
 
@@ -297,11 +393,23 @@ func exportedEntry(t *testing.T) (*Store, *tarRunner, string, string) {
 	return s, r, id, filepath.Join(w.State, "trash", id)
 }
 
+func restoreSetup(r *tarRunner, id, dir string, labelled bool) (create, untar string) {
+	r.Err[volExists] = errors.New("no such volume")
+	create = "docker volume create --driver local --label a=1 --label b=2 --label devsweep.restore=" + id + " vol1"
+	untar = "docker run --rm --pull never --network none --name devsweep-restore-" + id + " -v vol1:/v -v " + dir + ":/out:ro busybox tar -C /v -xf /out/volume.tar"
+	r.Out[create] = nil
+	r.Out[untar] = nil
+	labels := `{"Driver":"local","Labels":{"a":"1"}}`
+	if labelled {
+		labels = `{"Driver":"local","Labels":{"a":"1","devsweep.restore":"` + id + `"}}`
+	}
+	r.Out[volInspect] = []byte(labels)
+	return create, untar
+}
+
 func TestRestoreVolume(t *testing.T) {
 	s, r, id, dir := exportedEntry(t)
-	r.Err[volExists] = errors.New("no such volume")
-	r.Out["docker volume create --driver local --label a=1 --label b=2 vol1"] = nil
-	r.Out["docker run --rm -v vol1:/v -v "+dir+":/out:ro busybox tar -C /v -xf /out/volume.tar"] = nil
+	restoreSetup(r, id, dir, true)
 	m, err := s.RestoreDockerVolume(context.Background(), r, id)
 	if err != nil {
 		t.Fatal(err)
@@ -316,10 +424,8 @@ func TestRestoreVolume(t *testing.T) {
 		t.Error("entry kept")
 	}
 	// Store.Restore dispatches here too.
-	s2, r2, id2, _ := exportedEntry(t)
-	r2.Err[volExists] = errors.New("no such volume")
-	r2.Out["docker volume create --driver local --label a=1 --label b=2 vol1"] = nil
-	r2.Out["docker run --rm -v vol1:/v -v "+filepath.Join(s2.stateDir, "trash", id2)+":/out:ro busybox tar -C /v -xf /out/volume.tar"] = nil
+	s2, r2, id2, dir2 := exportedEntry(t)
+	restoreSetup(r2, id2, dir2, true)
 	if _, err := s2.Restore(context.Background(), id2); err != nil {
 		t.Fatal(err)
 	}
@@ -335,17 +441,29 @@ func TestRestoreVolumeExists(t *testing.T) {
 	}
 }
 
+func TestRestoreDoesNotAdoptRacedVolume(t *testing.T) {
+	s, r, id, dir := exportedEntry(t)
+	restoreSetup(r, id, dir, false) // create "succeeded" but the volume has no devsweep label
+	_, err := s.RestoreDockerVolume(context.Background(), r, id)
+	wantErr(t, err, "volume already exists: vol1")
+	c := calls(r)
+	if strings.Contains(c, "-xf") || strings.Contains(c, volRm) || !exists(dir) {
+		t.Fatalf("calls %s", c)
+	}
+}
+
 func TestRestoreUntarFails(t *testing.T) {
 	s, r, id, dir := exportedEntry(t)
-	r.Err[volExists] = errors.New("no such volume")
-	r.Out["docker volume create --driver local --label a=1 --label b=2 vol1"] = nil
-	r.Err["docker run --rm -v vol1:/v -v "+dir+":/out:ro busybox tar -C /v -xf /out/volume.tar"] = errors.New("tar failed")
+	_, untar := restoreSetup(r, id, dir, true)
+	delete(r.Out, untar)
+	r.Err[untar] = errors.New("tar failed")
 	r.Out[volRm] = nil
 	if _, err := s.RestoreDockerVolume(context.Background(), r, id); err == nil {
 		t.Fatal("expected error")
 	}
-	if !strings.Contains(calls(r), volRm) || !exists(filepath.Join(dir, "volume.tar")) {
-		t.Fatalf("calls %s", calls(r))
+	c := calls(r)
+	if !strings.Contains(c, volRm) || !strings.Contains(c, "docker rm -f devsweep-restore-"+id) || !exists(filepath.Join(dir, "volume.tar")) {
+		t.Fatalf("calls %s", c)
 	}
 }
 

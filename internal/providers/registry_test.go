@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -51,9 +52,9 @@ func reasonFor(clean []string) (string, bool) {
 	if len(clean) == 0 {
 		return commandReasons["(volume export)"], true
 	}
-	cmd := strings.Join(clean, " ")
 	for prefix, why := range commandReasons {
-		if strings.HasPrefix(cmd, prefix) {
+		words := strings.Fields(prefix)
+		if len(clean) >= len(words) && slices.Equal(clean[:len(words)], words) {
 			return why, true
 		}
 	}

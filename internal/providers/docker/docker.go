@@ -24,7 +24,7 @@ func (provider) Info() audit.ProviderInfo {
 	return audit.ProviderInfo{
 		ID: "docker", Name: "Docker", Category: "docker",
 		Tools: []string{"docker"},
-		Notes: "Reads docker system df; nothing is deleted.",
+		Notes: "Reads docker system df; clean removes the listed images and containers by ID or tag and exports unused volumes to the trash before removing them.",
 	}
 }
 
@@ -62,6 +62,8 @@ func localEndpoint(ctx context.Context, env audit.Env) bool {
 	return strings.HasPrefix(host, "unix://") || strings.HasPrefix(host, "npipe://")
 }
 
+// Collect lists what clean may remove. Images that have a repository but no
+// tag (digest-only <none> tags) are not offered.
 func (provider) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, error) {
 	if _, err := env.Runner.LookPath("docker"); err != nil {
 		return nil, audit.ErrNotFound

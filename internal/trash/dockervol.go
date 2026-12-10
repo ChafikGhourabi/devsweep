@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -17,6 +18,8 @@ import (
 	"github.com/ChafikGhourabi/devsweep/internal/audit"
 	"github.com/ChafikGhourabi/devsweep/internal/execx"
 )
+
+const restoreLabel = "devsweep.restore"
 
 const (
 	volumeTar    = "volume.tar"
@@ -63,6 +66,15 @@ func (s *Store) primaryRoot() (string, error) {
 	return s.trashRoot(), nil
 }
 
+// removeContainer force-removes a helper container that may be left behind
+// after an interrupted or failed docker run. It runs on a context that
+// cancellation cannot stop; "no such container" and other errors are ignored.
+func removeContainer(parent context.Context, run execx.Runner, name string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), finishBudget)
+	defer cancel()
+	_, _ = run.Run(ctx, "docker", "rm", "-f", name)
+}
+
 // dropDir removes the files devsweep or Docker put in an entry directory and
 // the directory itself.
 func dropDir(dir string) error {
@@ -82,8 +94,9 @@ func dropDir(dir string) error {
 }
 
 // verifyTar checks that the file is a complete tar archive: it exists, is not
-// empty, every entry reads through, and it ends with the zero blocks.
-func verifyTar(p string) error {
+// empty, every entry reads through, and it ends with the zero blocks. When
+// wantEntries is set it must hold at least one entry besides "." and "./".
+func verifyTar(p string, wantEntries bool) error {
 	f, err := os.Open(p)
 	if err != nil {
 		return err
@@ -97,17 +110,24 @@ func verifyTar(p string) error {
 		return errors.New("tar is empty or too short")
 	}
 	tr := tar.NewReader(f)
+	entries := 0
 	for {
-		_, err := tr.Next()
+		h, err := tr.Next()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
 			return err
 		}
+		if path.Clean(h.Name) != "." {
+			entries++
+		}
 		if _, err := io.Copy(io.Discard, tr); err != nil {
 			return err
 		}
+	}
+	if wantEntries && entries == 0 {
+		return errors.New("empty archive")
 	}
 	end := make([]byte, 512)
 	if _, err := f.ReadAt(end, fi.Size()-512); err != nil {
@@ -175,8 +195,10 @@ func (s *Store) ExportDockerVolume(ctx context.Context, run execx.Runner, it aud
 	if err := s.writeManifest(dir, m); err != nil {
 		return fail(err)
 	}
-	if _, err := run.Run(ctx, "docker", "run", "--rm", "-v", name+":/v:ro", "-v", dir+":/out", img,
-		"tar", "-C", "/v", "-cf", "/out/"+volumeTar, "."); err != nil {
+	cname := "devsweep-export-" + id
+	if _, err := run.Run(ctx, "docker", "run", "--rm", "--pull", "never", "--network", "none", "--name", cname,
+		"-v", name+":/v:ro", "-v", dir+":/out", img, "tar", "-C", "/v", "-cf", "/out/"+volumeTar, "."); err != nil {
+		removeContainer(ctx, run, cname)
 		if ctx.Err() != nil {
 			return fail(ctx.Err())
 		}
@@ -185,8 +207,8 @@ func (s *Store) ExportDockerVolume(ctx context.Context, run execx.Runner, it aud
 
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishBudget)
 	defer cancel()
-	if err := verifyTar(filepath.Join(dir, volumeTar)); err != nil {
-		return fail(fmt.Errorf("could not verify the export: %w; the Docker VM may not share %s", err, dir))
+	if err := verifyTar(filepath.Join(dir, volumeTar), it.Bytes > 0); err != nil {
+		return fail(fmt.Errorf("export could not be verified: %w; the Docker VM may not share %s", err, dir))
 	}
 	m.State = stateComplete
 	if err := s.writeManifest(dir, m); err != nil {
@@ -203,7 +225,8 @@ func (s *Store) ExportDockerVolume(ctx context.Context, run execx.Runner, it aud
 	return id, nil
 }
 
-// RestoreDockerVolume recreates the volume of entry id from its tar. It never
+// RestoreDockerVolume recreates (driver options are not preserved, only the
+// driver name and labels) the volume of entry id from its tar. It never
 // touches an existing volume; if the untar fails the volume it created is
 // removed again and the entry is kept.
 func (s *Store) RestoreDockerVolume(ctx context.Context, run execx.Runner, id string) (Manifest, error) {
@@ -238,20 +261,38 @@ func (s *Store) RestoreDockerVolume(ctx context.Context, run execx.Runner, id st
 	if driver == "" {
 		driver = "local"
 	}
+	// The volume is labelled so a volume that appeared meanwhile (create is
+	// idempotent in Docker) is never adopted.
+	labels := map[string]string{restoreLabel: id}
+	for k, v := range m.Docker.Labels {
+		if k != restoreLabel {
+			labels[k] = v
+		}
+	}
 	args := []string{"volume", "create", "--driver", driver}
-	keys := make([]string, 0, len(m.Docker.Labels))
-	for k := range m.Docker.Labels {
+	keys := make([]string, 0, len(labels))
+	for k := range labels {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		args = append(args, "--label", k+"="+m.Docker.Labels[k])
+		args = append(args, "--label", k+"="+labels[k])
 	}
 	if _, err := run.Run(ctx, "docker", append(args, name)...); err != nil {
 		return Manifest{}, fmt.Errorf("docker volume create %s: %w", name, err)
 	}
-	if _, err := run.Run(ctx, "docker", "run", "--rm", "-v", name+":/v", "-v", dir+":/out:ro", img,
-		"tar", "-C", "/v", "-xf", "/out/"+volumeTar); err != nil {
+	raw, err := run.Run(ctx, "docker", "volume", "inspect", "--format", "{{json .}}", name)
+	if err != nil {
+		return Manifest{}, fmt.Errorf("docker volume inspect %s: %w", name, err)
+	}
+	var doc volumeDoc
+	if err := json.Unmarshal(raw, &doc); err != nil || doc.Labels[restoreLabel] != id {
+		return Manifest{}, errors.New("volume already exists: " + name)
+	}
+	cname := "devsweep-restore-" + id
+	if _, err := run.Run(ctx, "docker", "run", "--rm", "--pull", "never", "--network", "none", "--name", cname,
+		"-v", name+":/v", "-v", dir+":/out:ro", img, "tar", "-C", "/v", "-xf", "/out/"+volumeTar); err != nil {
+		removeContainer(ctx, run, cname)
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishBudget)
 		defer cancel()
 		if _, rerr := run.Run(cctx, "docker", "volume", "rm", name); rerr != nil {
