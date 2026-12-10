@@ -698,3 +698,76 @@ func TestAuditNewestSymlinkRoot(t *testing.T) {
 		t.Fatalf("%+v", rep)
 	}
 }
+
+func cmdRule(id string, paths ...string) rules.Rule {
+	r := rule(id, "x", rules.Safe, paths...)
+	r.Clean = rules.CleanSpec{Command: []string{"tool", "purge"}}
+	return r
+}
+
+func TestAuditCommandRulePartlyIgnoredSkipped(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "a", "f"), mib)
+	write(t, filepath.Join(home, "b", "f"), mib)
+	e := env(home)
+	e.Ignore = []string{filepath.Join(home, "b")}
+	rep := mustRun(t, []rules.Rule{cmdRule("r", "~/a", "~/b")}, e)
+	if len(rep.Items) != 0 {
+		t.Fatalf("items %+v", rep.Items)
+	}
+	want := "partly excluded: r (" + filepath.Join(home, "b") + ")"
+	if got := skipReasons(rep, "r"); !containsStr(got, want) {
+		t.Fatalf("skips %q, want %q", got, want)
+	}
+	// Without a clean command the surviving path is still offered.
+	rep = mustRun(t, []rules.Rule{rule("r", "x", rules.Safe, "~/a", "~/b")}, e)
+	if len(rep.Items) != 1 {
+		t.Fatalf("items %+v", rep.Items)
+	}
+}
+
+func TestAuditCommandRuleUnsafePathSkipped(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "a", "f"), mib)
+	rep := mustRun(t, []rules.Rule{cmdRule("r", "~/a", "~")}, env(home))
+	if len(rep.Items) != 0 {
+		t.Fatalf("items %+v", rep.Items)
+	}
+	want := "partly excluded: r (" + home + ")"
+	if got := skipReasons(rep, "r"); !containsStr(got, want) {
+		t.Fatalf("skips %q, want %q", got, want)
+	}
+}
+
+func containsStr(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func TestItemExcludeThroughInnerSymlink(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "a", "real", "keep", "f"), mib)
+	write(t, filepath.Join(home, "a", "real", "other"), mib)
+	if err := os.Symlink("real", filepath.Join(home, "a", "link")); err != nil {
+		t.Fatal(err)
+	}
+	e := env(home)
+	e.Ignore = []string{filepath.Join(home, "a", "link", "keep")}
+	rep := mustRun(t, []rules.Rule{rule("a", "x", rules.Safe, "~/a")}, e)
+	it, ok := byID(rep, "a")
+	if !ok {
+		t.Fatalf("%+v", rep)
+	}
+	for _, want := range []string{filepath.Join(home, "a", "link", "keep"), filepath.Join(home, "a", "real", "keep")} {
+		if !containsStr(it.Exclude, want) {
+			t.Errorf("exclude %v lacks %s", it.Exclude, want)
+		}
+	}
+	if !near(it.Bytes, mib) {
+		t.Fatalf("bytes %d: ignored data must not count", it.Bytes)
+	}
+}

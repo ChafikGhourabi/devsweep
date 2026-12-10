@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/ChafikGhourabi/devsweep/internal/execx"
@@ -160,13 +161,27 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) (Report, error) {
 			continue
 		}
 		var ps []rules.Resolved
+		firstDropped := ""
 		for _, p := range resolved {
-			if !paths.Ignored(p.Path, env.Ignore) {
-				ps = append(ps, p)
+			if paths.Ignored(p.Path, env.Ignore) {
+				if firstDropped == "" {
+					firstDropped = p.Path
+				}
+				continue
 			}
+			ps = append(ps, p)
+		}
+		if firstDropped == "" {
+			firstDropped = firstUnsafe(reasons)
 		}
 		if len(ps) == 0 {
 			addSkip(r, "ignored")
+			continue
+		}
+		if len(r.Clean.Command) > 0 && firstDropped != "" {
+			// The clean command acts on the whole tool cache, not just the
+			// paths that were kept: fail closed.
+			addSkip(r, "partly excluded: "+r.ID+" ("+firstDropped+")")
 			continue
 		}
 		resolvedRules = append(resolvedRules, r)
@@ -388,12 +403,17 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) (Report, error) {
 }
 
 // exclusions returns every candidate that lies strictly under p in any
-// symlink form, each spelled as a lexical descendant of p.
+// symlink form, each spelled as a lexical descendant of p. A candidate that
+// reaches p through a symlink inside it yields every spelling, so the data is
+// kept under its real name too.
 func exclusions(p string, candidates ...[]string) []string {
 	var out []string
 	for _, list := range candidates {
 		for _, c := range list {
-			if rel, ok := paths.Under(c, p); ok && rel != "." {
+			for _, rel := range paths.UnderAll(c, p) {
+				if rel == "." {
+					continue
+				}
 				if e := filepath.Join(p, rel); !slices.Contains(out, e) {
 					out = append(out, e)
 				}
@@ -408,4 +428,20 @@ func orEmpty(s []string) []string {
 		return []string{}
 	}
 	return s
+}
+
+// firstUnsafe returns the path of the first "unsafe path: <p> (<why>)" reason
+// from rules.Resolve, or "".
+func firstUnsafe(reasons []string) string {
+	for _, r := range reasons {
+		rest, ok := strings.CutPrefix(r, "unsafe path: ")
+		if !ok {
+			continue
+		}
+		if i := strings.LastIndex(rest, " ("); i > 0 {
+			rest = rest[:i]
+		}
+		return rest
+	}
+	return ""
 }

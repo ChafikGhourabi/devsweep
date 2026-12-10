@@ -185,6 +185,41 @@ func Under(p, dir string) (rel string, ok bool) {
 	return "", false
 }
 
+// Forms returns the cleaned p and, when it differs, its resolved form (see
+// Under). Callers that must act on every spelling of a path use it.
+func Forms(p string) []string { return forms(p) }
+
+// UnderAll is Under for every pair of forms: it returns each distinct rel of p
+// under dir, ordered with the lexical match first. It is empty when p is not
+// under dir. A rel of "." means p equals dir.
+func UnderAll(p, dir string) []string {
+	if !filepath.IsAbs(p) || !filepath.IsAbs(dir) {
+		return nil
+	}
+	var out []string
+	for _, d := range forms(dir) {
+		for _, x := range forms(p) {
+			rel := ""
+			switch {
+			case x == d:
+				rel = "."
+			case under(x, d):
+				r, err := filepath.Rel(d, x)
+				if err != nil {
+					continue
+				}
+				rel = r
+			default:
+				continue
+			}
+			if !slices.Contains(out, rel) {
+				out = append(out, rel)
+			}
+		}
+	}
+	return out
+}
+
 // Ignored reports whether p equals or lies under any entry of ignore.
 // Entries are absolute and already expanded.
 func Ignored(p string, ignore []string) bool {
