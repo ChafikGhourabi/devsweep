@@ -76,6 +76,7 @@ func newTrashCmd(out io.Writer, deps Deps) *cobra.Command {
 }
 
 func runTrashList(cmd *cobra.Command, out io.Writer, deps Deps, asJSON bool) error {
+	errw := cmd.ErrOrStderr()
 	st, err := deps.resolve()
 	if err != nil {
 		return err
@@ -110,10 +111,12 @@ func runTrashList(cmd *cobra.Command, out io.Writer, deps Deps, asJSON bool) err
 			}
 			es = append(es, entry{in.ID, in.Name, string(in.Kind), in.SizeNow, in.Created, in.Created.Add(retention), ps})
 		}
+		noteUnreadable(errw, st)
 		return writeJSON(out, es)
 	}
 	if len(infos) == 0 {
 		fmt.Fprintln(out, "trash is empty")
+		noteUnreadable(errw, st)
 		return nil
 	}
 	rows := [][]string{{"ID", "NAME", "KIND", "SIZE", "AGE", "EXPIRES"}}
@@ -122,14 +125,32 @@ func runTrashList(cmd *cobra.Command, out io.Writer, deps Deps, asJSON bool) err
 		if in.Pending {
 			name += " (incomplete)"
 		}
-		expires := "expired"
-		if left := in.Created.Add(retention).Sub(now); left > 0 {
-			expires = "in " + format.Age(left)
-		}
+		expires := expiresIn(in.Created.Add(retention).Sub(now))
 		rows = append(rows, []string{in.ID, name, string(in.Kind), format.Bytes(in.SizeNow), format.Age(now.Sub(in.Created)), expires})
 	}
 	format.Table(out, rows)
+	noteUnreadable(errw, st)
 	return nil
+}
+
+// expiresIn renders the time left, day-granular: "in 12d", "today", "expired".
+func expiresIn(left time.Duration) string {
+	switch days := int(left.Hours() / 24); {
+	case left <= 0:
+		return "expired"
+	case days < 1:
+		return "today"
+	default:
+		return fmt.Sprintf("in %dd", days)
+	}
+}
+
+// noteUnreadable tells the user about entries that cannot be read. Those are
+// never listed, restored or purged.
+func noteUnreadable(errw io.Writer, st state) {
+	if n, err := st.Trash.Unreadable(); err == nil && n > 0 {
+		fmt.Fprintf(errw, "%d unreadable trash entries skipped\n", n)
+	}
 }
 
 var errTrashLockHeld = errors.New("another devsweep clean, restore or purge is running")
@@ -161,6 +182,10 @@ func runTrashRestore(cmd *cobra.Command, out io.Writer, deps Deps, id string) er
 	warnConfig(errw, st.ConfigWarnings)
 	if st.RootsErr != nil {
 		return fmt.Errorf("trash: %w", st.RootsErr)
+	}
+	// An unknown id fails before the lock, so nothing is created.
+	if _, err := st.Trash.Manifest(id); err != nil {
+		return err
 	}
 	lg, release, err := openLocked(st)
 	if err != nil {
@@ -244,13 +269,14 @@ func runTrashPurge(cmd *cobra.Command, out io.Writer, deps Deps, days int, yes b
 	}
 
 	if days > 0 {
-		return purgeOlderThan(ctx, out, errw, st, days, entry)
+		return purgeOlderThan(ctx, out, errw, st, days, entry, deps.AfterPurgeEntry)
 	}
 
 	infos, err := st.Trash.List(ctx)
 	if err != nil {
 		return err
 	}
+	noteUnreadable(errw, st)
 	if len(infos) == 0 {
 		fmt.Fprintln(out, "trash is empty")
 		return nil
@@ -270,79 +296,57 @@ func runTrashPurge(cmd *cobra.Command, out io.Writer, deps Deps, days int, yes b
 			return nil
 		}
 	}
+	ids := make([]string, 0, len(infos))
+	for _, in := range infos {
+		ids = append(ids, in.ID)
+	}
+	return purgeEach(ctx, out, errw, st, ids, entry, deps.AfterPurgeEntry)
+}
 
+func purgeOlderThan(ctx context.Context, out, errw io.Writer, st state, days int, entry func(id, result string, err error) error, hook func(string)) error {
+	ids, err := st.Trash.Expired(days)
+	if err != nil {
+		return err
+	}
+	return purgeEach(ctx, out, errw, st, ids, entry, hook)
+}
+
+// purgeEach purges the ids one by one, write-ahead: ctx check, "started",
+// Purge, then "ok" or "error". If a started line cannot be written the
+// partial summary is printed and the error returned.
+func purgeEach(ctx context.Context, out, errw io.Writer, st state, ids []string, entry func(id, result string, err error) error, hook func(string)) error {
 	var purged, failed int
 	var freed int64
 	var interrupted error
-	for _, in := range infos {
+	for _, id := range ids {
 		if interrupted = ctx.Err(); interrupted != nil {
 			break
 		}
-		if err := entry(in.ID, runlog.ResultStarted, nil); err != nil {
+		if err := entry(id, runlog.ResultStarted, nil); err != nil {
+			fmt.Fprintf(out, "purged %d entries (freed %s)\n", purged, format.Bytes(freed))
 			return err
 		}
-		n, f, perr := st.Trash.Purge(ctx, []string{in.ID})
+		n, f, perr := st.Trash.Purge(ctx, []string{id})
 		if perr == nil && n == 1 {
 			purged++
 			freed += f
-			perr = entry(in.ID, runlog.ResultOK, nil)
+			perr = entry(id, runlog.ResultOK, nil)
 		} else {
 			if perr == nil {
 				perr = errors.New("not purged")
 			}
 			failed++
-			fmt.Fprintf(errw, "failed to purge %s: %v\n", in.ID, perr)
-			perr = entry(in.ID, runlog.ResultError, perr)
+			fmt.Fprintf(errw, "failed to purge %s: %v\n", id, perr)
+			perr = entry(id, runlog.ResultError, perr)
 		}
 		if perr != nil {
 			fmt.Fprintf(errw, "warning: could not write log: %v\n", perr)
 		}
-		if deps.AfterPurgeEntry != nil {
-			deps.AfterPurgeEntry(in.ID)
+		if hook != nil {
+			hook(id)
 		}
 	}
 	return purgeResult(out, purged, freed, failed, interrupted)
-}
-
-func purgeOlderThan(ctx context.Context, out, errw io.Writer, st state, days int, entry func(id, result string, err error) error) error {
-	ids, err := st.Trash.Expired(days)
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		if err := entry(id, runlog.ResultStarted, nil); err != nil {
-			return err
-		}
-	}
-	done, freed, perr := st.Trash.PurgeOlderThan(ctx, days)
-	isDone := map[string]bool{}
-	for _, id := range done {
-		isDone[id] = true
-		if lerr := entry(id, runlog.ResultOK, nil); lerr != nil {
-			fmt.Fprintf(errw, "warning: could not write log: %v\n", lerr)
-		}
-	}
-	failed := 0
-	for _, id := range ids {
-		if isDone[id] {
-			continue
-		}
-		failed++
-		e := perr
-		if e == nil {
-			e = errors.New("not purged")
-		}
-		if lerr := entry(id, runlog.ResultError, e); lerr != nil {
-			fmt.Fprintf(errw, "warning: could not write log: %v\n", lerr)
-		}
-	}
-	if perr != nil {
-		fmt.Fprintf(errw, "failed to purge: %v\n", perr)
-		if failed == 0 {
-			failed = 1
-		}
-	}
-	return purgeResult(out, len(done), freed, failed, nil)
 }
 
 func purgeResult(out io.Writer, purged int, freed int64, failed int, interrupted error) error {

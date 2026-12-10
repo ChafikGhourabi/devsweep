@@ -3,14 +3,18 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ChafikGhourabi/devsweep/internal/lock"
 	"github.com/ChafikGhourabi/devsweep/internal/rules"
 	"github.com/ChafikGhourabi/devsweep/internal/testfs"
+	"github.com/ChafikGhourabi/devsweep/internal/trash"
 )
 
 func backupRules() []rules.Rule {
@@ -71,10 +75,13 @@ func TestTrashListEmptyAndEntries(t *testing.T) {
 	}
 	ids := trashed(t, deps, w, "b1")
 	r = runC(t, deps, "", false, "trash", "list")
-	for _, want := range []string{"ID", "NAME", "KIND", "SIZE", "AGE", "EXPIRES", ids[0], "Item b1", "paths", "~1.1 MB", "today", "in 1mo"} {
+	for _, want := range []string{"ID", "NAME", "KIND", "SIZE", "AGE", "EXPIRES", ids[0], "Item b1", "paths", "~1.1 MB", "today", "d"} {
 		if r.code != 0 || !strings.Contains(r.out, want) {
 			t.Fatalf("missing %q: code=%d out=%q", want, r.code, r.out)
 		}
+	}
+	if !regexp.MustCompile(`in (29|30)d`).MatchString(r.out) {
+		t.Errorf("expires: %q", r.out)
 	}
 	r = runC(t, deps, "", false, "trash", "list", "--json")
 	var es []map[string]any
@@ -94,11 +101,14 @@ func TestTrashListEmptyAndEntries(t *testing.T) {
 
 func TestTrashListNoStateCreated(t *testing.T) {
 	w, deps := cleanWorld(t, backupRules()...)
+	if err := os.RemoveAll(w.State); err != nil {
+		t.Fatal(err)
+	}
 	if r := runC(t, deps, "", false, "trash", "list"); r.code != 0 {
 		t.Fatalf("code=%d errs=%q", r.code, r.errs)
 	}
-	if tr := w.Tree(w.State); len(tr) != 0 {
-		t.Errorf("state written: %v", tr)
+	if exists(w.State) {
+		t.Errorf("state dir created: %v", w.Tree(w.State))
 	}
 }
 
@@ -148,10 +158,16 @@ func TestTrashRestoreConflict(t *testing.T) {
 }
 
 func TestTrashRestoreUnknownID(t *testing.T) {
-	_, deps := cleanWorld(t, backupRules()...)
+	w, deps := cleanWorld(t, backupRules()...)
+	if err := os.RemoveAll(w.State); err != nil {
+		t.Fatal(err)
+	}
 	r := runC(t, deps, "", false, "trash", "restore", "20200101-000000-9")
 	if r.code != 1 || !strings.Contains(r.errs, "no such trash entry: 20200101-000000-9") {
 		t.Fatalf("code=%d errs=%q", r.code, r.errs)
+	}
+	if exists(w.State) {
+		t.Errorf("state created: %v", w.Tree(w.State))
 	}
 }
 
@@ -331,5 +347,169 @@ func TestTrashRestorePendingPartialExit2(t *testing.T) {
 	}
 	if countLog(t, w, "restore", "partial", ids[0]) != 1 {
 		t.Errorf("log: %v", logLines(t, w))
+	}
+}
+
+func plantCorrupt(t *testing.T, state string) string {
+	t.Helper()
+	dir := filepath.Join(state, "trash", "20210101-000000-7")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestTrashUnreadableEntriesReported(t *testing.T) {
+	w, deps := cleanWorld(t, backupRules()...)
+	ids := trashed(t, deps, w, "b1")
+	bad := plantCorrupt(t, w.State)
+	note := "1 unreadable trash entries skipped"
+	r := runC(t, deps, "", false, "trash", "list")
+	if r.code != 0 || !strings.Contains(r.errs, note) || strings.Contains(r.out, "unreadable") || !strings.Contains(r.out, ids[0]) {
+		t.Fatalf("list: code=%d out=%q errs=%q", r.code, r.out, r.errs)
+	}
+	r = runC(t, deps, "", false, "trash", "list", "--json")
+	var es []map[string]any
+	if err := json.Unmarshal([]byte(r.out), &es); err != nil || len(es) != 1 || !strings.Contains(r.errs, note) {
+		t.Fatalf("json: %v out=%q errs=%q", err, r.out, r.errs)
+	}
+	r = runC(t, deps, "", false, "trash", "purge", "--yes")
+	if r.code != 0 || !strings.Contains(r.errs, note) || !exists(bad) || exists(filepath.Join(w.State, "trash", ids[0])) {
+		t.Fatalf("purge: code=%d out=%q errs=%q", r.code, r.out, r.errs)
+	}
+}
+
+type fnRunner struct {
+	fn    func(key string) ([]byte, error)
+	calls []string
+}
+
+func (f *fnRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	k := strings.Join(append([]string{name}, args...), " ")
+	f.calls = append(f.calls, k)
+	return f.fn(k)
+}
+func (f *fnRunner) LookPath(string) (string, error) { return "/fake", nil }
+
+func plantDocker(t *testing.T, state string) string {
+	t.Helper()
+	id := "20260101-000000-3"
+	dir := filepath.Join(state, "trash", id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "volume.tar"), []byte("tar"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := trash.Manifest{ID: id, Name: "Docker volume vol1", Risk: rules.Backup, Kind: trash.KindDocker,
+		Docker: &trash.DockerInfo{Name: "vol1", Driver: "local"}, Created: time.Now(), State: "complete"}
+	b, _ := json.Marshal(m)
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestTrashDockerEntries(t *testing.T) {
+	cases := []struct {
+		name    string
+		fn      func(id string) func(string) ([]byte, error)
+		code    int
+		out     string
+		errs    string
+		removed bool
+	}{
+		{"ok", func(id string) func(string) ([]byte, error) {
+			return func(k string) ([]byte, error) {
+				switch {
+				case k == "docker volume inspect vol1":
+					return nil, errors.New("no such volume")
+				case strings.HasPrefix(k, "docker volume inspect --format"):
+					return []byte(`{"Labels":{"devsweep.restore":"` + id + `"}}`), nil
+				}
+				return nil, nil
+			}
+		}, 0, "restored docker volume vol1", "", true},
+		{"exists", func(string) func(string) ([]byte, error) {
+			return func(string) ([]byte, error) { return nil, nil }
+		}, 1, "", "docker volume exists: vol1", false},
+		{"adopted", func(string) func(string) ([]byte, error) {
+			return func(k string) ([]byte, error) {
+				switch {
+				case k == "docker volume inspect vol1":
+					return nil, errors.New("no such volume")
+				case strings.HasPrefix(k, "docker volume inspect --format"):
+					return []byte(`{"Labels":{}}`), nil
+				}
+				return nil, nil
+			}
+		}, 1, "", "volume already exists: vol1", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w, deps := cleanWorld(t, backupRules()...)
+			id := plantDocker(t, w.State)
+			deps.Env.Runner = &fnRunner{fn: tc.fn(id)}
+			l := runC(t, deps, "", false, "trash", "list")
+			if !strings.Contains(l.out, id) || !strings.Contains(l.out, "docker-volume") || !strings.Contains(l.out, "Docker volume vol1") {
+				t.Fatalf("list: %q", l.out)
+			}
+			r := runC(t, deps, "", false, "trash", "restore", id)
+			if r.code != tc.code || !strings.Contains(r.out, tc.out) || !strings.Contains(r.errs, tc.errs) {
+				t.Fatalf("code=%d out=%q errs=%q", r.code, r.out, r.errs)
+			}
+			if got := !exists(filepath.Join(w.State, "trash", id)); got != tc.removed {
+				t.Errorf("entry removed=%v", got)
+			}
+			if !tc.removed && !exists(filepath.Join(w.State, "trash", id, "volume.tar")) {
+				t.Error("tar gone")
+			}
+		})
+	}
+}
+
+func plantExpiredID(t *testing.T, state, id string) string {
+	t.Helper()
+	dir := filepath.Join(state, "trash", id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m := trash.Manifest{ID: id, Name: "old", Risk: rules.Backup, Kind: trash.KindPaths, Created: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), State: "complete"}
+	b, _ := json.Marshal(m)
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestTrashPurgeOlderThanPerEntryInterrupt(t *testing.T) {
+	w, deps := cleanWorld(t, backupRules()...)
+	var dirs []string
+	for _, id := range []string{"20200101-000000-1", "20200101-000000-2", "20200101-000000-3"} {
+		dirs = append(dirs, plantExpiredID(t, w.State, id))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var first string
+	deps.AfterPurgeEntry = func(id string) {
+		if first == "" {
+			first = id
+			cancel()
+		}
+	}
+	r := runCtx(t, ctx, deps, "", false, "trash", "purge", "--older-than", "30d")
+	if r.code != 130 || first == "" {
+		t.Fatalf("code=%d out=%q errs=%q", r.code, r.out, r.errs)
+	}
+	left := 0
+	for _, d := range dirs {
+		if exists(d) {
+			left++
+		}
+	}
+	if left != 2 || countLog(t, w, "purge", "started", "") != 1 || countLog(t, w, "purge", "ok", first) != 1 {
+		t.Errorf("left=%d log=%v", left, logLines(t, w))
 	}
 }

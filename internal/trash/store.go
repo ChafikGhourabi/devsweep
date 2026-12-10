@@ -424,9 +424,23 @@ func (s *Store) Manifest(id string) (Manifest, error) {
 
 // entries returns every readable entry with its directory, newest first.
 func (s *Store) entries() ([]Info, error) {
+	out, _, err := s.scan()
+	return out, err
+}
+
+// Unreadable returns how many entry directories are skipped by List and the
+// purge functions because their manifest cannot be read or they are not real
+// directories.
+func (s *Store) Unreadable() (int, error) {
+	_, n, err := s.scan()
+	return n, err
+}
+
+func (s *Store) scan() ([]Info, int, error) {
+	skipped := 0
 	roots, err := s.safeRoots()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var out []Info
 	for _, r := range roots {
@@ -435,7 +449,7 @@ func (s *Store) entries() ([]Info, error) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		for _, e := range ents {
 			if !idPattern.MatchString(e.Name()) {
@@ -443,10 +457,12 @@ func (s *Store) entries() ([]Info, error) {
 			}
 			d := filepath.Join(r, e.Name())
 			if realDir(d) != nil {
+				skipped++
 				continue
 			}
 			m, err := readManifest(d, e.Name())
 			if err != nil {
+				skipped++
 				continue
 			}
 			out = append(out, Info{Manifest: m, Dir: d, Pending: m.State == statePending})
@@ -458,7 +474,7 @@ func (s *Store) entries() ([]Info, error) {
 		}
 		return out[i].ID > out[j].ID
 	})
-	return out, nil
+	return out, skipped, nil
 }
 
 // List returns every entry, newest first, with its current size.
