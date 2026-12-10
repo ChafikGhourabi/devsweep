@@ -90,6 +90,20 @@ goreleaser release --snapshot --clean   # full release build into dist/, nothing
 Tests must not touch your real home directory: build fixtures in `t.TempDir()`
 and inject a fake `execx.Runner` instead of calling real tools.
 
+### Code that deletes or moves files
+
+- `os.Remove`, `os.RemoveAll` and `os.Rename` (outside tests) may only appear in
+  `internal/clean` and `internal/trash`. `TestDestructiveCallsConfined`
+  (`internal/clean/confined_test.go`) fails the build otherwise. Audit, rules,
+  providers, scan and the rest of the CLI only read.
+- Any test that deletes or moves something must run inside a
+  `testfs.NewWorld(t)` home (`internal/testfs`): it gives a fake home and state
+  directory in a temp root and fails the test if anything outside the root
+  changed. Never point a test at your real home, and never run
+  `devsweep clean`, `trash restore` or `trash purge` for real while developing
+  (use `clean --dry-run`).
+- Fail closed: when a check cannot decide, skip the item with a reason.
+
 ## Commits and pull requests
 
 - Use [Conventional Commits](https://www.conventionalcommits.org/): `feat: …`,

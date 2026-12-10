@@ -4,7 +4,7 @@ A developer-focused, open-source disk cleaner for macOS and Linux, in the termin
 
 Scan, audit, inspect, and safely clean the space eaten by simulators, emulators, package caches, Docker, build artifacts, and AI-tool data.
 
-> Work in progress: the read-only core (scan, audit, inspect) is here; cleaning is not implemented yet.
+> Early release: scan, audit and inspect only read. `clean` and `trash` delete and move files; read the Clean section first and start with `--dry-run`.
 
 ## Install
 
@@ -54,13 +54,15 @@ Providers (Go code, in `internal/providers/`) cover tools whose state needs a re
 | `devsweep audit [--category C] [--json]` | Reclaimable items grouped by category, with risk, size, age and how to clean them. |
 | `devsweep inspect <id\|category>` | Everything known about one item, rule, provider or category: paths, size, busy state, source. Provider items have IDs like `xcode-simulators/<udid>`. |
 | `devsweep rules list [--all]` | Rules that apply to this OS (all with `--all`) and where they come from. |
+| `devsweep clean [ID...] [--level safe\|review] [--dry-run] [--yes \| -i] [--json]` | Print a plan, ask once, then clean. See [Clean](#clean). |
+| `devsweep trash list\|restore\|purge` | See what `clean` moved to the trash, put it back, or delete it for good. See [Trash](#trash). |
 | `devsweep doctor` | OS, config and state locations, loaded rules (and skipped invalid ones), providers and the tools they use, external tools found. |
 
-Press Ctrl-C to stop a run: devsweep prints nothing, exits with code 130, and a second Ctrl-C kills it at once.
+Press Ctrl-C to stop a read-only run: devsweep prints nothing, exits with code 130, and a second Ctrl-C kills it at once.
 
 `config.yaml` is read strictly. An unknown key, a negative value, or an unset `$VAR` in `ignore` is a hard error for every command, including `doctor`; fix your config after upgrading.
 
-devsweep never modifies anything you own (it only creates its own config file at `~/.config/devsweep/config.yaml`). It reads sizes, runs only read-only helper commands, and does not need Full Disk Access (protected folders are skipped).
+`audit`, `inspect`, `scan`, `doctor`, `rules` and `trash list` never modify anything you own: they read sizes, run only read-only helper commands, and write nothing except the config directory and the default `config.yaml` on first run. They do not need Full Disk Access (protected folders are skipped). Only `devsweep clean`, `devsweep trash restore` and `devsweep trash purge` delete or move files.
 
 ## Sample `audit` output
 
@@ -108,6 +110,70 @@ Anything devsweep drops leaves a reason, shown by `audit` and `inspect` (and in 
 - `unsafe path: <path> (<why>)`: the path is empty, relative, the filesystem root, your home folder, contains your home folder, is in cloud storage, or contains cloud storage
 - `partly excluded: <id> (<path>)`: a candidate with a clean command lost a path to `ignore` or the safety check, so none of it is offered
 - `error: <message>` from a provider
+
+## Clean
+
+```sh
+devsweep clean --dry-run          # print the plan, change nothing, write nothing (not even the state dir)
+devsweep clean                    # plan, then one question: Clean N items, ~X GB? [y/N]
+devsweep clean -i                 # ask once per item: Clean <name> (~X GB, <how>)? [y/N/q]
+devsweep clean --yes              # no question (needed when stdin is not a terminal)
+devsweep clean --level review     # also the `review` items
+devsweep clean uv-cache xcode-simulators/<udid>   # named items or whole rules/providers
+```
+
+How it works:
+
+- Every run starts with a fresh audit; stored output is never trusted. Each item is re-checked right before it is touched: the path guard runs again, symlinks are resolved, busy state is checked again. An item whose live targets cannot be re-checked is skipped (`could not re-check ...`), never acted on from the audit's list.
+- Without names, `clean` selects `safe` items (`--level review` adds `review`). Naming an ID ignores `--level`, but the item still passes every check. `backup` items are only cleaned when you name them, and only with a prompt: `--yes` refuses them.
+- Busy items, items with unreadable folders and items with nothing to run are shown in the plan as not selected, with the reason.
+- The `HOW` column shows exactly what will happen: `delete`, `move to trash`, `export to trash`, or the tool's own command (for example `uv cache prune`, with ` (N)` after it when the command acts on N explicit targets).
+- Deleting removes only what the audit measured. Paths you put in `ignore`, or that another item owns, are never removed. The remover never follows symlinks, never crosses into another mount, refuses an item that is itself a mount point, and restores the permissions of any folder it keeps.
+- devsweep's own state directory and trash folders are never offered or removed, even if a rule or `project_roots` covers them.
+- Ctrl-C at the plan, a prompt or mid-run: the item in progress finishes or rolls back, nothing more starts, the summary prints, exit 130.
+
+Exit codes: `0` every selected item was done; `1` an error before any change (bad flags, no terminal and no `--yes`/`--dry-run`, unknown ID, refused `backup`, another run holds the lock); `2` partial (an item was skipped at re-check, failed, or a named item was excluded at plan time); `130` interrupted.
+
+`--json` is only allowed with `--dry-run` or `--yes`. With `--yes` it also reports `excluded`, `freed_error`, `partial` and `declined`.
+
+### What `backup` means
+
+A `backup` item may hold data you cannot regenerate (Claude Code transcripts, Docker volumes). `clean` never destroys one: it moves it to the trash (a rename on the same volume, never copy-then-delete) or skips it. A trash move frees no space; the summary reports it as `moved to trash`. Space is called freed only when the free-space on the disk really grew; Docker space may not return to the host disk until Docker compacts its disk image, so the "actually freed" number can be smaller than the estimate. It is measured, not estimated.
+
+### Docker
+
+devsweep never pulls anything. A Docker volume is exported to the trash through a small helper container: every `docker run` uses `--pull never --network none`, so you need an image on your machine first (run `docker pull busybox` yourself; `alpine` also works). The export is verified (and must contain entries) before the volume is removed. Restoring never adopts an existing volume: it fails with `volume already exists: <name>`.
+
+### Config
+
+In `~/.config/devsweep/config.yaml`:
+
+```yaml
+trash_retention_days: 30   # days before a trash entry may be purged
+auto_purge: true           # purge expired entries when clean runs (not with --dry-run)
+clean_timeout: 30m         # longest any one external command may run, Docker exports included
+```
+
+### Where things live
+
+State is in `~/.local/state/devsweep` (or `$XDG_STATE_HOME/devsweep`), created with mode `0700` the first time devsweep writes there:
+
+- `log.jsonl`: one line before each action (`started`) and one after (`ok`, `failed`, `skipped`), so a run that stops halfway leaves a record.
+- `trash/`: entries moved from your home volume. Items on another volume go to a `.devsweep-trash` folder on that volume (the move is a rename and cannot cross volumes); `volumes.json` lets `trash list` find them.
+- `lock`: only one `clean`, `trash restore` or `trash purge` runs at a time. `--dry-run` takes no lock.
+
+## Trash
+
+```sh
+devsweep trash list [--json]                 # ID, NAME, KIND, SIZE, AGE, EXPIRES (in days); writes nothing
+devsweep trash restore <entry-id>
+devsweep trash purge [--older-than <N>d] [--yes]
+```
+
+- A move writes a manifest first. If it was interrupted, `trash list` shows the entry as `(incomplete)` and it can still be restored; if some paths are missing, restore says `restored N of M; missing: ...` and exits 2.
+- Restore never overwrites: if the original path exists it stops with `original path exists: <path>`.
+- Entries that cannot be read are reported (`N unreadable trash entries skipped`) and are never listed, restored or purged.
+- `trash purge` asks before deleting everything. `--older-than <N>d` (N must be at least 1) purges entry by entry without asking.
 
 ## Adding a rule
 
