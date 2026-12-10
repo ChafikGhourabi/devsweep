@@ -109,6 +109,10 @@ list into the next plans' Global Constraints or first task.
   failure; a mid-walk cancel test and scan/Execute cancel tests; warn + items
   together; busy precedence in HOW; `TestGitFileWorktree` asserting git is
   consulted; a device-boundary test; early-exit assertions in the stale walk.
+- The backstop builds a partial `rules.Rule` for `addSkip`; `Resolve` can return
+  duplicate reasons (deduped later); two rules tests assert only counts or
+  prefixes; stale-projects can emit a duplicate unreadable warning (deduped by
+  `addSkip`).
 - Minor cleanups: stale-projects walks twice (Newest + Measure); the risk set
   is a switch (use a helper); the `done` flag is not deferred (panic path);
   `yamlKeys` splits on commas manually.

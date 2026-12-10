@@ -27,7 +27,7 @@ Built-in rules live in `internal/rules/builtin/*.yaml`, grouped by category
 
 Rule files are read strictly: an unknown field (a typo such as `each_childs`)
 makes devsweep skip the rule with a warning. A rule with `each_child: true` and
-several paths gives each path a lowercase `key`; it becomes part of the item IDs
+several paths gives each path a `key` (lowercase letters, digits and hyphens); it becomes part of the item IDs
 (`<rule>/<key>/<child>`, e.g. `xcode-device-support/ios/<child>`). Busy
 `processes` entries are matched anywhere in a process's command line, so use a
 distinctive fragment (such as an install path), and a failure to check counts as

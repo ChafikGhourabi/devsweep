@@ -71,8 +71,8 @@ android
 
 apple
   RISK    NAME                                                  SIZE     AGE  HOW
-  review  Xcode device support: ios iPhone99,9 26.5 (23F77)     ~2.3 GB  40d  delete
   review  Simulator: iPhone 16 (iOS 26.5)                       ~6.1 GB  12d  xcrun simctl delete 0A1B2C3D-0000-4000-8000-000000000001
+  review  Xcode device support: ios iPhone99,9 26.5 (23F77)     ~2.3 GB  40d  delete
 
 package-caches
   RISK  NAME           SIZE      AGE  HOW
@@ -82,7 +82,7 @@ projects
   RISK    NAME                                                SIZE      AGE  HOW
   review  Stale project ~/code/old-app (node_modules, .next)  ~1.8 GB   9mo  delete
 
-safe ~5.3 GB · review ~7.9 GB · backup ~0 B (backup items move to trash; they free space only when purged)
+safe ~5.3 GB · review ~7.9 GB · backup ~12.3 kB (backup items move to trash; they free space only when purged)
 
 not running: docker
 ```
@@ -108,7 +108,7 @@ Drop a YAML file in `~/.config/devsweep/rules/` (or `$XDG_CONFIG_HOME/devsweep/r
   notes: Rebuilt on next run.
 ```
 
-A rule with `each_child: true` and several paths gives each path a lowercase `key`, which becomes part of the item IDs (`<rule>/<key>/<child>`), for example `xcode-device-support/ios/<child>`. Busy `processes` entries are matched anywhere in a process's command line, so use a distinctive fragment such as an install path. If devsweep cannot check for running processes, the item is shown as busy.
+A rule with `each_child: true` and several paths gives each path a `key` (lowercase letters, digits and hyphens), which becomes part of the item IDs (`<rule>/<key>/<child>`), for example `xcode-device-support/ios/<child>`. Busy `processes` entries are matched anywhere in a process's command line, so use a distinctive fragment such as an install path. If devsweep cannot check for running processes, the item is shown as busy.
 
 ## License
 
