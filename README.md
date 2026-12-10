@@ -134,7 +134,10 @@ How it works:
 
 Exit codes: `0` every selected item was done; `1` an error before any change (bad flags, no terminal and no `--yes`/`--dry-run`, unknown ID, refused `backup`, another run holds the lock); `2` partial (an item was skipped at re-check, failed, or a named item was excluded at plan time); `130` interrupted.
 
-`--json` is only allowed with `--dry-run` or `--yes`. With `--yes` it also reports `excluded`, `freed_error`, `partial` and `declined`.
+`--json` is only allowed with `--dry-run` or `--yes`. Keys:
+
+- `--dry-run --json`: `dry_run`, `items` (`id`, `name`, `risk`, `bytes`, `how`, `action`), `excluded` (`id`, `name`, `reason`), `missing`, `backup_not_named`, `frees_now`, `to_trash`.
+- `--yes --json`: `run_id`, `items` (`id`, `name`, `action`, `status`, `reason`, `bytes`, `entry`), `excluded` (`id`, `name`, `reason`, `named`), `freed_error`, `done`, `partial`, `skipped`, `failed`, `declined`, `estimated`, `freed`, `to_trash`, `interrupted`.
 
 ### What `backup` means
 
@@ -173,7 +176,7 @@ devsweep trash purge [--older-than <N>d] [--yes]
 - A move writes a manifest first. If it was interrupted, `trash list` shows the entry as `(incomplete)` and it can still be restored; if some paths are missing, restore says `restored N of M; missing: ...` and exits 2.
 - Restore never overwrites: if the original path exists it stops with `original path exists: <path>`.
 - Entries that cannot be read are reported (`N unreadable trash entries skipped`) and are never listed, restored or purged.
-- `trash purge` asks before deleting everything. `--older-than <N>d` (N must be at least 1) purges entry by entry without asking.
+- `trash purge` asks before deleting everything. `--older-than <N>d` takes a number of days such as `30d` (N must be at least 1) and purges entry by entry without asking.
 
 ## Adding a rule
 
