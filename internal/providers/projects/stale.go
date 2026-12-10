@@ -130,6 +130,7 @@ type project struct {
 }
 
 type walker struct {
+	ctx       context.Context
 	env       audit.Env
 	home      string
 	rootDev   uint64
@@ -139,7 +140,7 @@ type walker struct {
 }
 
 func (w *walker) walk(dir string, depth int) {
-	if depth > maxDepth {
+	if depth > maxDepth || w.ctx.Err() != nil {
 		return
 	}
 	entries, err := os.ReadDir(dir)
@@ -243,7 +244,10 @@ func lastActivity(ctx context.Context, env audit.Env, useGit bool, dir string, t
 			}
 		}
 	}
-	newest, fresh, bad := walkNewest(dir, threshold)
+	newest, fresh, bad, err := walkNewest(ctx, dir, threshold)
+	if err != nil {
+		return last, false, false // cancelled: Collect returns ctx.Err()
+	}
 	if newest.After(last) {
 		last = newest
 	}
@@ -262,7 +266,7 @@ func lastActivity(ctx context.Context, env audit.Env, useGit bool, dir string, t
 // following symlinks. It stops early once something newer than threshold is
 // seen. unreadable is the first path that could not be read (the result may
 // then be too old).
-func walkNewest(dir string, threshold time.Time) (newest time.Time, fresh bool, unreadable string) {
+func walkNewest(ctx context.Context, dir string, threshold time.Time) (newest time.Time, fresh bool, unreadable string, err error) {
 	var rootDev uint64
 	devOK := false
 	if fi, err := os.Lstat(dir); err == nil {
@@ -275,8 +279,11 @@ func walkNewest(dir string, threshold time.Time) (newest time.Time, fresh bool, 
 	}
 	var walk func(d string) bool
 	walk = func(d string) bool {
-		entries, err := os.ReadDir(d)
-		if err != nil {
+		if err = ctx.Err(); err != nil {
+			return true
+		}
+		entries, rerr := os.ReadDir(d)
+		if rerr != nil {
 			bad(d)
 		}
 		for _, e := range entries {
@@ -315,7 +322,10 @@ func walkNewest(dir string, threshold time.Time) (newest time.Time, fresh bool, 
 		return false
 	}
 	fresh = walk(dir)
-	return newest, fresh, unreadable
+	if err != nil {
+		return newest, false, unreadable, err
+	}
+	return newest, fresh, unreadable, nil
 }
 
 func (s stale) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, error) {
@@ -328,25 +338,40 @@ func (s stale) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, e
 		now = time.Now()
 	}
 	threshold := now.Add(-time.Duration(s.days) * 24 * time.Hour)
-	w := &walker{env: env, home: home, found: map[string]project{}, skipPaths: paths.CloudDirs(home)}
+	w := &walker{ctx: ctx, env: env, home: home, found: map[string]project{}, skipPaths: paths.CloudDirs(home)}
 	// Checked once per Collect: on macOS the git shim pops an install dialog
 	// when the Command Line Tools are missing.
 	useGit := audit.DevToolsAvailable(ctx, env)
 	for _, r := range roots {
 		w.setRoot(r)
 		w.walk(r, 0)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 	}
+	// Sorted, so "not readable" warnings come out in a stable order.
+	keys := make([]string, 0, len(w.found))
+	for k := range w.found {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
 	var out []audit.Candidate
-	for _, p := range w.found {
+	for _, k := range keys {
+		p := w.found[k]
 		if len(p.artifacts) == 0 {
 			continue
 		}
 		last, fresh, ok := lastActivity(ctx, env, useGit, p.path, threshold)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !ok || fresh || last.IsZero() || !last.Before(threshold) {
 			continue
 		}
 		display := p.path
-		suffix := strings.TrimLeft(filepath.ToSlash(p.path), "/")
+		// Outside home the suffix keeps an "abs/" prefix so it can never
+		// collide with a project of the same shape under home.
+		suffix := "abs/" + strings.TrimLeft(filepath.ToSlash(p.path), "/")
 		if rel, err := filepath.Rel(home, p.path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			suffix = filepath.ToSlash(rel)
 			display = "~/" + suffix
@@ -367,6 +392,6 @@ func (s stale) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, e
 			Notes:  "Untouched for " + strconv.Itoa(int(now.Sub(last).Hours()/24)) + " days; reinstall or rebuild to restore",
 		})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Suffix < out[j].Suffix })
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Suffix < out[j].Suffix })
 	return out, nil
 }

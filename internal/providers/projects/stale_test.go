@@ -354,7 +354,7 @@ func TestXcodeprojAndOutsideHome(t *testing.T) {
 	write(t, filepath.Join(p, "main.swift"), "x", 200*day)
 	mkdir(t, filepath.Join(p, "Pods"))
 	cs := collect(t, NewStale([]string{other}, 90), env(home, nil))
-	if len(cs) != 1 || cs[0].Suffix != strings.TrimPrefix(p, "/") {
+	if len(cs) != 1 || cs[0].Suffix != "abs/"+strings.TrimPrefix(p, "/") {
 		t.Fatalf("%+v", cs)
 	}
 }
@@ -473,7 +473,7 @@ func TestOutsideHomeSuffixHasNoDoubleSlash(t *testing.T) {
 	write(t, filepath.Join(p, "main.swift"), "x", 200*day)
 	mkdir(t, filepath.Join(p, "Pods"))
 	cs := collect(t, NewStale([]string{other}, 90), env(home, nil))
-	if len(cs) != 1 || strings.HasPrefix(cs[0].Suffix, "/") || cs[0].Suffix != strings.TrimPrefix(p, "/") ||
+	if len(cs) != 1 || strings.HasPrefix(cs[0].Suffix, "/") || cs[0].Suffix != "abs/"+strings.TrimPrefix(p, "/") ||
 		strings.Contains("stale-projects/"+cs[0].Suffix, "//") {
 		t.Fatalf("%+v", cs)
 	}
@@ -499,5 +499,80 @@ func TestNoGitWithoutCommandLineTools(t *testing.T) {
 	}
 	if len(r.Calls) != 1 {
 		t.Errorf("xcode-select should run once per Collect: %v", r.Calls)
+	}
+}
+
+func TestStaleCancelled(t *testing.T) {
+	home := tmp(t)
+	p := filepath.Join(home, "code", "app")
+	write(t, filepath.Join(p, "go.mod"), "x", 200*day)
+	mkdir(t, filepath.Join(p, "build"))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	cs, err := NewStale(nil, 90).Collect(ctx, env(home, nil))
+	if !errors.Is(err, context.Canceled) || len(cs) != 0 {
+		t.Fatalf("%+v %v", cs, err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("cancelled Collect was slow")
+	}
+	if _, _, _, err := walkNewest(ctx, p, now); !errors.Is(err, context.Canceled) {
+		t.Fatalf("walkNewest err = %v", err)
+	}
+}
+
+func TestUnreadableWarningsSorted(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read everything")
+	}
+	home := tmp(t)
+	var locked []string
+	for _, n := range []string{"p3", "p1", "p2"} {
+		p := filepath.Join(home, "code", n)
+		write(t, filepath.Join(p, "go.mod"), "x", 200*day)
+		mkdir(t, filepath.Join(p, "build"))
+		l := filepath.Join(p, "locked")
+		mkdir(t, l)
+		if err := os.Chmod(l, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(l, 0o755) })
+	}
+	for _, n := range []string{"p1", "p2", "p3"} {
+		locked = append(locked, "not readable: "+filepath.Join(home, "code", n, "locked"))
+	}
+	for i := 0; i < 5; i++ {
+		var reasons []string
+		e := audit.WithWarn(env(home, nil), func(r string) { reasons = append(reasons, r) })
+		_, _ = NewStale(nil, 90).Collect(context.Background(), e)
+		want := append(append([]string{}, locked...), locked...)
+		if strings.Join(reasons, "\n") != strings.Join(want, "\n") {
+			t.Fatalf("run %d: %v", i, reasons)
+		}
+	}
+}
+
+func TestOutsideHomeSuffixCannotCollideWithHome(t *testing.T) {
+	home, other := tmp(t), tmp(t)
+	rel := strings.TrimPrefix(other, "/")
+	// A project under home whose relative path equals the outside project's
+	// absolute path minus its leading slash.
+	inHome := filepath.Join(home, rel, "ios")
+	write(t, filepath.Join(inHome, "go.mod"), "x", 200*day)
+	mkdir(t, filepath.Join(inHome, "build"))
+	out := filepath.Join(other, "ios")
+	write(t, filepath.Join(out, "go.mod"), "x", 200*day)
+	mkdir(t, filepath.Join(out, "build"))
+	cs := collect(t, NewStale([]string{filepath.Join(home, rel), other}, 90), env(home, nil))
+	seen := map[string]bool{}
+	for _, c := range cs {
+		if seen[c.Suffix] {
+			t.Fatalf("duplicate suffix %q in %+v", c.Suffix, cs)
+		}
+		seen[c.Suffix] = true
+	}
+	if len(cs) != 2 {
+		t.Fatalf("%+v", cs)
 	}
 }
