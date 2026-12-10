@@ -116,14 +116,29 @@ func collectProviders(ctx context.Context, env Env, addSkip func(rules.Rule, str
 				continue
 			}
 			var ps []string
+			firstDropped := ""
 			for _, path := range c.Paths {
 				if err := paths.CheckTarget(path, env.Home); err != nil {
 					addSkip(r, "unsafe path: "+path+" ("+err.Error()+")")
+					if firstDropped == "" {
+						firstDropped = path
+					}
 					continue
 				}
-				if !ignored(path, env.Ignore) {
-					ps = append(ps, path)
+				if ignored(path, env.Ignore) {
+					addSkip(r, "ignored: "+path)
+					if firstDropped == "" {
+						firstDropped = path
+					}
+					continue
 				}
+				ps = append(ps, path)
+			}
+			if len(c.Clean) > 0 && firstDropped != "" {
+				// The clean command acts on the whole candidate, not just the
+				// paths that were kept: fail closed.
+				addSkip(r, "partly excluded: "+id+" ("+firstDropped+")")
+				continue
 			}
 			if len(ps) == 0 {
 				continue

@@ -567,3 +567,28 @@ func TestAuditAgeUnreadableDropped(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+// An each_child base that would hand out a cloud-storage child is refused
+// (at the base by Resolve, and per child by Run as a second line of defence).
+func TestAuditUnsafeEachChildDropped(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "Library", "CloudStorage", "Drive", "f"), mib)
+	write(t, filepath.Join(home, "Library", "Caches", "app", "f"), mib)
+	r := rule("kids", "x", rules.Safe, "~/Library")
+	r.EachChild = true
+	e := env(home)
+	e.Getenv = func(k string) string {
+		if k == "HOME" {
+			return home
+		}
+		return ""
+	}
+	rep := mustRun(t, []rules.Rule{r}, e)
+	if len(rep.Items) != 0 {
+		t.Fatalf("items %+v", rep.Items)
+	}
+	got := skipReasons(rep, "kids")
+	if len(got) != 1 || !strings.HasPrefix(got[0], "unsafe path: ") || !strings.HasSuffix(got[0], "(contains cloud storage)") {
+		t.Fatalf("skips %v", got)
+	}
+}

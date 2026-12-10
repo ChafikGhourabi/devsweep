@@ -69,7 +69,8 @@ type Item struct {
 	Unreadable []string   `json:"unreadable"`
 }
 
-// Skip is a rule that produced no item, with the reason.
+// Skip is a reason a rule, provider or path was dropped; it may appear
+// alongside items.
 type Skip struct {
 	RuleID   string `json:"rule_id"`
 	Category string `json:"category"`
@@ -181,6 +182,10 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) (Report, error) {
 				}
 				cp := filepath.Join(p.Path, e.Name())
 				if ignored(cp, env.Ignore) {
+					continue
+				}
+				if err := paths.CheckTarget(cp, env.Home); err != nil {
+					addSkip(r, "unsafe path: "+cp+" ("+err.Error()+")")
 					continue
 				}
 				id, name := r.ID+"/"+e.Name(), r.Name+": "+e.Name()

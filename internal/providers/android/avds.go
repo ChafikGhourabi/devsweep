@@ -121,23 +121,23 @@ func (avds) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, erro
 			continue
 		}
 		if !within(root, dir) {
-			env.Warn(fmt.Sprintf("android-avds: dropped %s (outside %s)", dir, root))
+			env.Warn(fmt.Sprintf("dropped %s (outside %s)", dir, root))
 			continue
 		}
 		dir = filepath.Clean(dir)
 		st, err := os.Lstat(dir)
 		if err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
-				env.Warn(fmt.Sprintf("android-avds: dropped %s (%v)", dir, err))
+				env.Warn(fmt.Sprintf("dropped %s (%v)", dir, err))
 			}
 			continue
 		}
 		if st.Mode()&os.ModeSymlink != 0 {
-			env.Warn(fmt.Sprintf("android-avds: dropped %s (symlink)", dir))
+			env.Warn(fmt.Sprintf("dropped %s (symlink)", dir))
 			continue
 		}
 		if !st.IsDir() {
-			env.Warn(fmt.Sprintf("android-avds: dropped %s (not a directory)", dir))
+			env.Warn(fmt.Sprintf("dropped %s (not a directory)", dir))
 			continue
 		}
 		label := "Android emulator " + name

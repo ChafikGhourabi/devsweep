@@ -109,7 +109,7 @@ func (simulators) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate
 		}
 		dir := filepath.Clean(filepath.Dir(d.DataPath))
 		if !filepath.IsAbs(d.DataPath) || filepath.Dir(dir) != root {
-			env.Warn(fmt.Sprintf("xcode-simulators: dropped %s (outside %s)", dir, root))
+			env.Warn(fmt.Sprintf("dropped %s (outside %s)", dir, root))
 			continue
 		}
 		if !d.IsAvailable {

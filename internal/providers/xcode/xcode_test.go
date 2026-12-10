@@ -196,7 +196,7 @@ func TestSimulatorsScopeNegative(t *testing.T) {
 		t.Fatalf("warns %v", warns)
 	}
 	for _, w := range warns {
-		if !strings.HasPrefix(w, "xcode-simulators: dropped ") || !strings.HasSuffix(w, " (outside "+filepath.Join(e.Home, "Library/Developer/CoreSimulator/Devices")+")") {
+		if !strings.HasPrefix(w, "dropped ") || !strings.HasSuffix(w, " (outside "+filepath.Join(e.Home, "Library/Developer/CoreSimulator/Devices")+")") {
 			t.Errorf("warn %q", w)
 		}
 	}

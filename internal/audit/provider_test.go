@@ -340,3 +340,31 @@ func TestProviderWarnConcurrent(t *testing.T) {
 		t.Fatalf("skips = %d: %v", len(got), got)
 	}
 }
+
+func TestProviderPartlyIgnoredWithCleanDropped(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "a", "f"), mib)
+	write(t, filepath.Join(home, "b", "f"), mib)
+	a, b := filepath.Join(home, "a"), filepath.Join(home, "b")
+	p := fake(
+		Candidate{Suffix: "grp", Name: "Grp", Risk: rules.Safe, Paths: []string{a, b}, Clean: []string{"tool", "rm"}},
+		Candidate{Suffix: "nocmd", Name: "NoCmd", Risk: rules.Safe, Paths: []string{a, b}},
+	)
+	e := withProviders(env(home), p)
+	e.Ignore = []string{b}
+	rep := mustRun(t, nil, e)
+	if _, ok := byID(rep, "fake/grp"); ok {
+		t.Fatal("partly ignored candidate with a clean command must be dropped")
+	}
+	if it, ok := byID(rep, "fake/nocmd"); !ok || len(it.Paths) != 1 || it.Paths[0] != a {
+		t.Fatalf("no-command candidate keeps remaining paths: %+v", it)
+	}
+	got := skipReasons(rep, "fake")
+	want := map[string]bool{"ignored: " + b: true, "partly excluded: fake/grp (" + b + ")": true}
+	for _, g := range got {
+		delete(want, g)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing skips %v in %v", want, got)
+	}
+}

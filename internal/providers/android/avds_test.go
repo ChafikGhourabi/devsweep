@@ -175,7 +175,7 @@ func TestAVDSymlinkedDirSkipped(t *testing.T) {
 	if cands := collect(t, e); len(cands) != 0 {
 		t.Fatalf("got %+v", cands)
 	}
-	if len(warns) != 1 || warns[0] != "android-avds: dropped "+link+" (symlink)" {
+	if len(warns) != 1 || warns[0] != "dropped "+link+" (symlink)" {
 		t.Fatalf("warns %v", warns)
 	}
 }
@@ -217,8 +217,8 @@ func TestAVDDropWarnings(t *testing.T) {
 		t.Fatalf("got %+v", cands)
 	}
 	want := map[string]bool{
-		"android-avds: dropped " + file + " (not a directory)":            true,
-		"android-avds: dropped /tmp/elsewhere.avd (outside " + root + ")": true,
+		"dropped " + file + " (not a directory)":            true,
+		"dropped /tmp/elsewhere.avd (outside " + root + ")": true,
 	}
 	if len(warns) != 2 || !want[warns[0]] || !want[warns[1]] {
 		t.Fatalf("warns %v", warns)
@@ -248,7 +248,7 @@ func TestAVDLstatErrorWarned(t *testing.T) {
 	if cands := collect(t, e); len(cands) != 0 {
 		t.Fatalf("got %+v", cands)
 	}
-	if len(warns) != 1 || !strings.HasPrefix(warns[0], "android-avds: dropped "+dir+" (") || !strings.Contains(warns[0], "permission denied") {
+	if len(warns) != 1 || !strings.HasPrefix(warns[0], "dropped "+dir+" (") || !strings.Contains(warns[0], "permission denied") {
 		t.Fatalf("warns %v", warns)
 	}
 }
