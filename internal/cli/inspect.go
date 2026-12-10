@@ -23,7 +23,10 @@ func newInspectCmd(out io.Writer, deps Deps) *cobra.Command {
 				return err
 			}
 			warnSkipped(cmd.ErrOrStderr(), st.Warnings)
-			rep := audit.Run(cmd.Context(), st.Rules, st.Env)
+			rep, err := audit.Run(cmd.Context(), st.Rules, st.Env)
+			if err != nil {
+				return err
+			}
 			x := args[0]
 			var matched []audit.Item
 			for _, it := range rep.Items {

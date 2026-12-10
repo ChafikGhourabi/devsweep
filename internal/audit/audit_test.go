@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +16,29 @@ import (
 )
 
 const mib = 1 << 20
+
+func mustRun(t *testing.T, rs []rules.Rule, e Env) Report {
+	t.Helper()
+	rep, err := Run(context.Background(), rs, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rep
+}
+
+func TestAuditRunCancelled(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "d", "f"), mib)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rep, err := Run(ctx, []rules.Rule{rule("r", "x", rules.Safe, "~/d")}, env(home))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if len(rep.Items) != 0 || len(rep.Skipped) != 0 {
+		t.Fatalf("want empty report, got %+v", rep)
+	}
+}
 
 type stubBusy struct{}
 
@@ -68,7 +92,7 @@ func TestAuditOwnershipNoDoubleCount(t *testing.T) {
 	home := t.TempDir()
 	write(t, filepath.Join(home, ".gradle", "a.bin"), mib/2)
 	write(t, filepath.Join(home, ".gradle", "caches", "b.bin"), 3*mib/2)
-	rep := Run(context.Background(), []rules.Rule{
+	rep := mustRun(t, []rules.Rule{
 		rule("a", "x", rules.Safe, "~/.gradle"),
 		rule("b", "x", rules.Safe, "~/.gradle/caches"),
 	}, env(home))
@@ -89,7 +113,7 @@ func TestAuditEachChildExcludesOwned(t *testing.T) {
 	write(t, filepath.Join(home, ".cache", "loose.bin"), mib)
 	ec := rule("cache", "x", rules.Safe, "~/.cache")
 	ec.EachChild = true
-	rep := Run(context.Background(), []rules.Rule{ec, rule("uv", "y", rules.Safe, "~/.cache/uv")}, env(home))
+	rep := mustRun(t, []rules.Rule{ec, rule("uv", "y", rules.Safe, "~/.cache/uv")}, env(home))
 	if _, ok := byID(rep, "cache/uv"); ok {
 		t.Fatal("owned child must be dropped")
 	}
@@ -115,7 +139,7 @@ func TestAuditMinAge(t *testing.T) {
 	}
 	r := rule("c", "x", rules.Review, "~/c")
 	r.EachChild, r.MinAgeDays = true, 30
-	rep := Run(context.Background(), []rules.Rule{r}, env(home))
+	rep := mustRun(t, []rules.Rule{r}, env(home))
 	if len(rep.Items) != 1 || rep.Items[0].ID != "c/old" {
 		t.Fatalf("%+v", rep.Items)
 	}
@@ -130,7 +154,7 @@ func TestAuditSharedInodes(t *testing.T) {
 	if err := os.Link(filepath.Join(home, "one", "f"), filepath.Join(home, "two", "f")); err != nil {
 		t.Fatal(err)
 	}
-	rep := Run(context.Background(), []rules.Rule{
+	rep := mustRun(t, []rules.Rule{
 		rule("one", "x", rules.Safe, "~/one"), rule("two", "x", rules.Safe, "~/two"),
 	}, env(home))
 	if !near(rep.Totals[rules.Safe], mib) {
@@ -146,7 +170,7 @@ func TestAuditSkipsMissingAndOtherOS(t *testing.T) {
 	}
 	r := rule("only-other", "x", rules.Safe, "~/nope")
 	r.Platforms = []string{other}
-	rep := Run(context.Background(), []rules.Rule{rule("gone", "x", rules.Safe, "~/nope"), r}, env(home))
+	rep := mustRun(t, []rules.Rule{rule("gone", "x", rules.Safe, "~/nope"), r}, env(home))
 	if len(rep.Skipped) != 1 || rep.Skipped[0] != (Skip{RuleID: "gone", Category: "x", Reason: "not found"}) {
 		t.Fatalf("%+v", rep.Skipped)
 	}
@@ -158,7 +182,7 @@ func TestAuditIgnore(t *testing.T) {
 	write(t, filepath.Join(home, "drop", "f"), mib)
 	e := env(home)
 	e.Ignore = []string{filepath.Join(home, "drop")}
-	rep := Run(context.Background(), []rules.Rule{
+	rep := mustRun(t, []rules.Rule{
 		rule("k", "x", rules.Safe, "~/keep"), rule("d", "x", rules.Safe, "~/drop"),
 	}, e)
 	if len(rep.Items) != 1 || rep.Items[0].ID != "k" {
@@ -180,7 +204,7 @@ func TestAuditBusyCopied(t *testing.T) {
 	write(t, filepath.Join(home, "d2", "f"), mib)
 	e := env(home)
 	e.Busy = stubBusy{}
-	rep := Run(context.Background(), []rules.Rule{r, plain}, e)
+	rep := mustRun(t, []rules.Rule{r, plain}, e)
 	it, _ := byID(rep, "d")
 	if !it.Busy || it.BusyReason != "stub busy" || it.Notes != "n" || len(it.Clean) != 2 {
 		t.Fatalf("%+v", it)
@@ -198,7 +222,7 @@ func TestAuditNestedThreeLevels(t *testing.T) {
 	write(t, filepath.Join(home, "x", "a"), mib)
 	write(t, filepath.Join(home, "x", "y", "b"), 2*mib)
 	write(t, filepath.Join(home, "x", "y", "z", "c"), 3*mib)
-	rep := Run(context.Background(), []rules.Rule{
+	rep := mustRun(t, []rules.Rule{
 		rule("x", "c", rules.Safe, "~/x"), rule("y", "c", rules.Safe, "~/x/y"), rule("z", "c", rules.Safe, "~/x/y/z"),
 	}, env(home))
 	for id, want := range map[string]int64{"x": mib, "y": 2 * mib, "z": 3 * mib} {
@@ -216,7 +240,7 @@ func TestAuditSiblingPrefix(t *testing.T) {
 	home := t.TempDir()
 	write(t, filepath.Join(home, "a", "b", "f"), mib)
 	write(t, filepath.Join(home, "a", "bc", "f"), 2*mib)
-	rep := Run(context.Background(), []rules.Rule{
+	rep := mustRun(t, []rules.Rule{
 		rule("b", "c", rules.Safe, "~/a/b"), rule("bc", "c", rules.Safe, "~/a/bc"),
 	}, env(home))
 	b, _ := byID(rep, "b")
@@ -229,7 +253,7 @@ func TestAuditSiblingPrefix(t *testing.T) {
 func TestAuditSamePathTwoRules(t *testing.T) {
 	home := t.TempDir()
 	write(t, filepath.Join(home, "d", "f"), mib)
-	rep := Run(context.Background(), []rules.Rule{
+	rep := mustRun(t, []rules.Rule{
 		rule("first", "c", rules.Safe, "~/d"), rule("second", "c", rules.Safe, "~/d"),
 	}, env(home))
 	if !near(rep.Totals[rules.Safe], mib) {
@@ -247,7 +271,7 @@ func TestAuditEachChildAncestorOfTarget(t *testing.T) {
 	write(t, filepath.Join(home, ".cache", "tool", "inner", "f"), 2*mib)
 	ec := rule("cache", "c", rules.Safe, "~/.cache")
 	ec.EachChild = true
-	rep := Run(context.Background(), []rules.Rule{ec, rule("inner", "c", rules.Safe, "~/.cache/tool/inner")}, env(home))
+	rep := mustRun(t, []rules.Rule{ec, rule("inner", "c", rules.Safe, "~/.cache/tool/inner")}, env(home))
 	tool, ok := byID(rep, "cache/tool")
 	if !ok || !near(tool.Bytes, mib) {
 		t.Fatalf("%+v", rep.Items)
@@ -275,7 +299,7 @@ func TestAuditMultiPathRule(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rep := Run(context.Background(), []rules.Rule{rule("m", "c", rules.Safe, "~/p1", "~/p2")}, env(home))
+	rep := mustRun(t, []rules.Rule{rule("m", "c", rules.Safe, "~/p1", "~/p2")}, env(home))
 	if len(rep.Items) != 1 || len(rep.Items[0].Paths) != 2 {
 		t.Fatalf("%+v", rep.Items)
 	}
@@ -298,7 +322,7 @@ func TestAuditUnreadableKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(d, 0o755) })
-	rep := Run(context.Background(), []rules.Rule{rule("locked", "c", rules.Safe, "~/locked")}, env(home))
+	rep := mustRun(t, []rules.Rule{rule("locked", "c", rules.Safe, "~/locked")}, env(home))
 	it, ok := byID(rep, "locked")
 	if !ok || len(it.Unreadable) == 0 {
 		t.Fatalf("%+v", rep)
@@ -318,7 +342,7 @@ func TestAuditEachChildReadDirError(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(d, 0o755) })
 	r := rule("locked", "c", rules.Safe, "~/locked")
 	r.EachChild = true
-	rep := Run(context.Background(), []rules.Rule{r}, env(home))
+	rep := mustRun(t, []rules.Rule{r}, env(home))
 	if len(rep.Skipped) != 1 || !strings.HasPrefix(rep.Skipped[0].Reason, "not readable") {
 		t.Fatalf("%+v", rep.Skipped)
 	}
@@ -340,7 +364,7 @@ func TestAuditIgnoreSubpathExcluded(t *testing.T) {
 	write(t, filepath.Join(home, "uv", "sub", "f"), 3*mib)
 	e := env(home)
 	e.Ignore = []string{filepath.Join(home, "uv", "sub")}
-	rep := Run(context.Background(), []rules.Rule{rule("uv", "c", rules.Safe, "~/uv")}, e)
+	rep := mustRun(t, []rules.Rule{rule("uv", "c", rules.Safe, "~/uv")}, e)
 	it, ok := byID(rep, "uv")
 	if !ok || !near(it.Bytes, mib) {
 		t.Fatalf("%+v", rep.Items)
@@ -352,7 +376,7 @@ func TestAuditSkipEmpty(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, "e"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	rep := Run(context.Background(), []rules.Rule{rule("e", "c", rules.Safe, "~/e")}, env(home))
+	rep := mustRun(t, []rules.Rule{rule("e", "c", rules.Safe, "~/e")}, env(home))
 	if got := skipReasons(rep, "e"); len(got) != 1 || got[0] != "empty" {
 		t.Fatalf("%v", got)
 	}
@@ -364,7 +388,7 @@ func TestAuditSkipNewerThan(t *testing.T) {
 	write(t, filepath.Join(home, "c", "b", "f"), mib)
 	r := rule("c", "x", rules.Review, "~/c")
 	r.EachChild, r.MinAgeDays = true, 30
-	rep := Run(context.Background(), []rules.Rule{r}, env(home))
+	rep := mustRun(t, []rules.Rule{r}, env(home))
 	if len(rep.Items) != 0 {
 		t.Fatalf("%+v", rep.Items)
 	}
@@ -376,7 +400,7 @@ func TestAuditSkipNewerThan(t *testing.T) {
 func TestAuditSkipOwnedBy(t *testing.T) {
 	home := t.TempDir()
 	write(t, filepath.Join(home, "d", "f"), mib)
-	rep := Run(context.Background(), []rules.Rule{
+	rep := mustRun(t, []rules.Rule{
 		rule("first", "c", rules.Safe, "~/d"), rule("second", "c", rules.Safe, "~/d"),
 	}, env(home))
 	if got := skipReasons(rep, "second"); len(got) != 1 || got[0] != "owned by first" {
@@ -392,7 +416,7 @@ func TestRuleIDCollidingWithProviderSkipped(t *testing.T) {
 	write(t, filepath.Join(home, "r", "a.bin"), mib)
 	write(t, filepath.Join(home, "d", "a.bin"), mib)
 	p := fake(Candidate{Suffix: "d", Name: "D", Risk: rules.Review, Paths: []string{filepath.Join(home, "d")}})
-	rep := Run(context.Background(), []rules.Rule{rule("fake", "x", rules.Safe, "~/r")}, withProviders(env(home), p))
+	rep := mustRun(t, []rules.Rule{rule("fake", "x", rules.Safe, "~/r")}, withProviders(env(home), p))
 	if got := skipReasons(rep, "fake"); len(got) != 1 || got[0] != "conflicts with provider fake" {
 		t.Fatalf("skips %v", got)
 	}
@@ -433,7 +457,7 @@ func TestAuditEachChildKeyedIDs(t *testing.T) {
 	r := rule("r", "x", rules.Review, "~/A", "~/B")
 	r.EachChild = true
 	r.Paths[0].Key, r.Paths[1].Key = "ios", "watchos"
-	rep := Run(context.Background(), []rules.Rule{r}, env(home))
+	rep := mustRun(t, []rules.Rule{r}, env(home))
 	for id, name := range map[string]string{"r/ios/16.0": "r: ios 16.0", "r/watchos/16.0": "r: watchos 16.0"} {
 		it, ok := byID(rep, id)
 		if !ok || it.Name != name {
@@ -445,7 +469,7 @@ func TestAuditEachChildKeyedIDs(t *testing.T) {
 func TestAuditUnsafeRulePathSkipped(t *testing.T) {
 	home := t.TempDir()
 	write(t, filepath.Join(home, "f"), mib)
-	rep := Run(context.Background(), []rules.Rule{rule("r", "x", rules.Safe, "~")}, env(home))
+	rep := mustRun(t, []rules.Rule{rule("r", "x", rules.Safe, "~")}, env(home))
 	if len(rep.Items) != 0 {
 		t.Fatalf("items %+v", rep.Items)
 	}

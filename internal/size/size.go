@@ -2,6 +2,7 @@
 package size
 
 import (
+	"context"
 	"errors"
 	"io"
 	"io/fs"
@@ -86,8 +87,9 @@ type walker struct {
 
 // Measure returns the allocated size of root (st_blocks*512), counting each
 // inode once, never following symlinks and never crossing filesystems. It
-// errors only if root itself cannot be stat'ed.
-func Measure(root string, opt Options) (Result, error) {
+// errors if root itself cannot be stat'ed, or with ctx.Err() when ctx is
+// done by the time the walk ends.
+func Measure(ctx context.Context, root string, opt Options) (Result, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		return Result{}, err
@@ -139,10 +141,13 @@ func Measure(root string, opt Options) (Result, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			w.worker()
+			w.worker(ctx)
 		}()
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 	return w.res, nil
 }
 
@@ -198,7 +203,7 @@ func (w *walker) account(t *total, fi fs.FileInfo) int64 {
 	return bytes
 }
 
-func (w *walker) worker() {
+func (w *walker) worker(ctx context.Context) {
 	for {
 		w.mu.Lock()
 		for len(w.stack) == 0 && w.pending > 0 {
@@ -213,7 +218,9 @@ func (w *walker) worker() {
 		w.mu.Unlock()
 
 		var t total
-		w.scan(&t, it)
+		if ctx.Err() == nil {
+			w.scan(&t, it)
+		}
 
 		w.mu.Lock()
 		w.res.Bytes += t.bytes

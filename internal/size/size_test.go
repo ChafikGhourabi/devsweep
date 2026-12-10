@@ -1,6 +1,7 @@
 package size
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -20,7 +21,7 @@ func writeFile(t *testing.T, path string, n int) {
 func TestMeasureCountsAllocated(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "a.bin"), 1<<20)
-	res, err := Measure(root, Options{})
+	res, err := Measure(context.Background(), root, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +36,7 @@ func TestMeasureCountsAllocated(t *testing.T) {
 func TestMeasureHardLinks(t *testing.T) {
 	single := t.TempDir()
 	writeFile(t, filepath.Join(single, "a.bin"), 1<<20)
-	want, err := Measure(single, Options{})
+	want, err := Measure(context.Background(), single, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +46,7 @@ func TestMeasureHardLinks(t *testing.T) {
 	if err := os.Link(filepath.Join(root, "a.bin"), filepath.Join(root, "b.bin")); err != nil {
 		t.Fatal(err)
 	}
-	got, err := Measure(root, Options{})
+	got, err := Measure(context.Background(), root, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +69,7 @@ func TestMeasureSymlinks(t *testing.T) {
 	if err := os.Symlink(filepath.Join(outside, "big.bin"), filepath.Join(sub, "link")); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Measure(root, Options{})
+	res, err := Measure(context.Background(), root, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +89,7 @@ func TestMeasureUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
-	res, err := Measure(root, Options{})
+	res, err := Measure(context.Background(), root, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +107,7 @@ func TestMeasureUnreadable(t *testing.T) {
 func TestMeasureExclude(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "owned", "big.bin"), 1<<20)
-	res, err := Measure(root, Options{Exclude: []string{filepath.Join(root, "owned")}})
+	res, err := Measure(context.Background(), root, Options{Exclude: []string{filepath.Join(root, "owned")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +119,7 @@ func TestMeasureExclude(t *testing.T) {
 func TestMeasureExcludeIsExactPath(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "bc", "big.bin"), 1<<20)
-	res, err := Measure(root, Options{Exclude: []string{filepath.Join(root, "b")}})
+	res, err := Measure(context.Background(), root, Options{Exclude: []string{filepath.Join(root, "b")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +131,7 @@ func TestMeasureExcludeIsExactPath(t *testing.T) {
 func TestMeasureSkip(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "cloud", "big.bin"), 1<<20)
-	res, err := Measure(root, Options{Skip: []string{filepath.Join(root, "cloud")}})
+	res, err := Measure(context.Background(), root, Options{Skip: []string{filepath.Join(root, "cloud")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,11 +147,11 @@ func TestMeasureSharedSeen(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen := NewInodeSet()
-	first, err := Measure(a, Options{Seen: seen})
+	first, err := Measure(context.Background(), a, Options{Seen: seen})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := Measure(b, Options{Seen: seen})
+	second, err := Measure(context.Background(), b, Options{Seen: seen})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +167,7 @@ func TestMeasureRegularFileRoot(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "f.bin")
 	writeFile(t, f, 1<<20)
-	res, err := Measure(f, Options{})
+	res, err := Measure(context.Background(), f, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +177,7 @@ func TestMeasureRegularFileRoot(t *testing.T) {
 }
 
 func TestMeasureMissing(t *testing.T) {
-	_, err := Measure(filepath.Join(t.TempDir(), "nope"), Options{})
+	_, err := Measure(context.Background(), filepath.Join(t.TempDir(), "nope"), Options{})
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("got %v", err)
 	}
@@ -189,11 +190,11 @@ func TestMeasureWorkersOne(t *testing.T) {
 			writeFile(t, filepath.Join(root, "d"+string(rune('a'+i)), "e"+string(rune('a'+j)), "f.bin"), 4096)
 		}
 	}
-	want, err := Measure(root, Options{})
+	want, err := Measure(context.Background(), root, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := Measure(root, Options{Workers: 1})
+	got, err := Measure(context.Background(), root, Options{Workers: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +239,7 @@ func TestMeasureWideDeepExact(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, w := range []int{0, 1, 3} {
-		res, err := Measure(root, Options{Workers: w})
+		res, err := Measure(context.Background(), root, Options{Workers: w})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -259,7 +260,7 @@ func TestMeasureNoExecDirUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(d, 0o755) })
-	res, err := Measure(root, Options{})
+	res, err := Measure(context.Background(), root, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,13 +281,13 @@ func TestMeasureBreakdown(t *testing.T) {
 	writeFile(t, filepath.Join(root, "big.bin"), 1<<20)
 
 	whole := func(p string) int64 {
-		r, err := Measure(p, Options{})
+		r, err := Measure(context.Background(), p, Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return r.Bytes
 	}
-	res, err := Measure(root, Options{Breakdown: 2})
+	res, err := Measure(context.Background(), root, Options{Breakdown: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,8 +312,19 @@ func TestMeasureBreakdown(t *testing.T) {
 	if sum != res.Bytes-own {
 		t.Errorf("depth-1 sum %d != Bytes %d - root own %d", sum, res.Bytes, own)
 	}
-	off, _ := Measure(root, Options{})
+	off, _ := Measure(context.Background(), root, Options{})
 	if off.Dirs != nil {
 		t.Error("Dirs set with Breakdown 0")
+	}
+}
+
+func TestMeasureCancelled(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a", "f"), 1<<16)
+	writeFile(t, filepath.Join(root, "g"), 1<<16)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Measure(ctx, root, Options{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }

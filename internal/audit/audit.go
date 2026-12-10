@@ -77,8 +77,9 @@ type target struct {
 }
 
 // Run audits rs. Sizes never double count: each path is owned by the most
-// specific target containing it, and hard links are counted once.
-func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
+// specific target containing it, and hard links are counted once. It returns
+// ctx.Err() and an empty report when ctx is cancelled.
+func Run(ctx context.Context, rs []rules.Rule, env Env) (Report, error) {
 	rep := Report{
 		Items:   []Item{},
 		Skipped: []Skip{},
@@ -170,6 +171,9 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 		}
 	}
 	provTargets, reported, provRules := collectProviders(ctx, env, addSkip)
+	if err := ctx.Err(); err != nil {
+		return Report{}, err
+	}
 	targets = append(targets, provTargets...)
 	resolvedRules = append(resolvedRules, provRules...)
 
@@ -242,7 +246,10 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 					}
 				}
 			}
-			res, err := size.Measure(p, size.Options{Exclude: excl, Skip: skip, Seen: seen})
+			res, err := size.Measure(ctx, p, size.Options{Exclude: excl, Skip: skip, Seen: seen})
+			if cerr := ctx.Err(); cerr != nil {
+				return Report{}, cerr
+			}
 			if err != nil {
 				it.Unreadable = append(it.Unreadable, p)
 				continue
@@ -294,6 +301,10 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return Report{}, err
+	}
+
 	sort.SliceStable(items, func(a, b int) bool {
 		if items[a].Category != items[b].Category {
 			return items[a].Category < items[b].Category
@@ -309,7 +320,7 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 	if items != nil {
 		rep.Items = items
 	}
-	return rep
+	return rep, nil
 }
 
 func strictDescendant(p, parent string) bool {

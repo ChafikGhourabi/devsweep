@@ -27,7 +27,10 @@ func newAuditCmd(out io.Writer, deps Deps) *cobra.Command {
 				return err
 			}
 			warnSkipped(cmd.ErrOrStderr(), st.Warnings)
-			rep := audit.Run(cmd.Context(), st.Rules, st.Env)
+			rep, err := audit.Run(cmd.Context(), st.Rules, st.Env)
+			if err != nil {
+				return err
+			}
 			if category != "" {
 				rep = filterCategory(rep, category)
 			}

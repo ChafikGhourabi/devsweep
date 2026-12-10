@@ -49,7 +49,7 @@ func Run(ctx context.Context, o Options) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	res, err := size.Measure(o.Root, size.Options{
+	res, err := size.Measure(ctx, o.Root, size.Options{
 		Skip: o.Skip, Breakdown: o.Depth, Seen: size.NewInodeSet(),
 	})
 	if err != nil {

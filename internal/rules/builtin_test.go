@@ -81,13 +81,16 @@ func TestBuiltinFakeHome(t *testing.T) {
 	}
 	runner := &execx.FakeRunner{Missing: missing}
 
-	rep := audit.Run(context.Background(), rs, audit.Env{
+	rep, err := audit.Run(context.Background(), rs, audit.Env{
 		Home:   home,
 		GOOS:   "darwin",
 		Getenv: func(string) string { return "" },
 		Runner: runner,
 		Now:    now,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	var got []string
 	for _, it := range rep.Items {
