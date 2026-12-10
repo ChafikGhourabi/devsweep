@@ -3,6 +3,8 @@ package paths
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -159,4 +161,65 @@ func TestExpandEmptyValue(t *testing.T) {
 	if _, err := Expand("$E/x", "/h", get); err == nil || err.Error() != "unset variable $E" {
 		t.Fatal(err)
 	}
+}
+
+func wantReason(t *testing.T, p, home, want string) {
+	t.Helper()
+	if err := CheckTarget(p, home); err == nil || err.Error() != want {
+		t.Errorf("CheckTarget(%q) = %v, want %q", p, err, want)
+	}
+}
+
+func TestCheckTargetDotDotHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "uhome")
+	mustMkdir(t, home)
+	wantReason(t, filepath.Join(home, "..", filepath.Base(home)), home, "home folder")
+	wantReason(t, filepath.Join(home, "sub", "..", ".."), home, "contains the home folder")
+}
+
+func TestCheckTargetCaseInsensitive(t *testing.T) {
+	home := t.TempDir()
+	mustMkdir(t, filepath.Join(home, "Library", "CloudStorage", "x"))
+	if _, err := os.Stat(filepath.Join(home, "library", "cloudstorage")); err != nil {
+		t.Skip("filesystem is case-sensitive")
+	}
+	wantReason(t, filepath.Join(home, "library", "cloudstorage"), home, "in cloud storage")
+	wantReason(t, filepath.Join(home, "library", "cloudstorage", "x"), home, "in cloud storage")
+	wantReason(t, strings.ToUpper(home), home, "home folder")
+}
+
+func TestCheckTargetContainsCloud(t *testing.T) {
+	home := t.TempDir()
+	mustMkdir(t, filepath.Join(home, "Library", "CloudStorage", "x"))
+	mustMkdir(t, filepath.Join(home, "Library", "Caches"))
+	wantReason(t, filepath.Join(home, "Library"), home, "contains cloud storage")
+	if err := CheckTarget(filepath.Join(home, "Library", "Caches"), home); err != nil {
+		t.Errorf("Caches: %v", err)
+	}
+	// no cloud folder on disk: Library is fine.
+	home2 := t.TempDir()
+	mustMkdir(t, filepath.Join(home2, "Library"))
+	if err := CheckTarget(filepath.Join(home2, "Library"), home2); err != nil {
+		t.Errorf("Library without cloud: %v", err)
+	}
+}
+
+func TestCheckTargetFirmlinkHome(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("darwin only")
+	}
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustMkdir(t, filepath.Join(home, "Library", "CloudStorage", "x"))
+	alt := "/System/Volumes/Data" + home
+	a, err1 := os.Stat(alt)
+	b, err2 := os.Stat(home)
+	if err1 != nil || err2 != nil || !os.SameFile(a, b) {
+		t.Skip("firmlink path unavailable")
+	}
+	wantReason(t, alt, home, "home folder")
+	wantReason(t, alt+"/Library", home, "contains cloud storage")
+	wantReason(t, alt+"/Library/CloudStorage/x", home, "in cloud storage")
 }

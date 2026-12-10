@@ -3,6 +3,7 @@ package paths
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -143,11 +144,45 @@ func under(p, dir string) bool {
 	return strings.HasPrefix(p, dir+string(filepath.Separator))
 }
 
+// statAll stats each distinct path that exists.
+func statAll(ps []string) []os.FileInfo {
+	var out []os.FileInfo
+	for _, p := range ps {
+		if fi, err := os.Stat(p); err == nil {
+			out = append(out, fi)
+		}
+	}
+	return out
+}
+
+func sameAny(fi os.FileInfo, set []os.FileInfo) bool {
+	for _, o := range set {
+		if os.SameFile(fi, o) {
+			return true
+		}
+	}
+	return false
+}
+
+// ancestors returns p and every lexical ancestor of p up to the root.
+func ancestors(p string) []string {
+	var out []string
+	for cur := filepath.Clean(p); ; {
+		out = append(out, cur)
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return out
+		}
+		cur = parent
+	}
+}
+
 // CheckTarget returns nil when p may be a cleanup target, otherwise an error
 // whose text is the reason: empty path, relative path, filesystem root, home
-// folder, contains the home folder, or in cloud storage. Every cleaned and
-// symlink-resolved form of p is checked against every form of home and of the
-// cloud folders.
+// folder, contains the home folder, in cloud storage, or contains cloud
+// storage. Every cleaned and symlink-resolved form of p is checked against
+// every form of home and of the cloud folders, by spelling and by file
+// identity (so case-insensitive and firmlinked spellings are caught too).
 func CheckTarget(p, home string) error {
 	if p == "" {
 		return errors.New("empty path")
@@ -192,5 +227,58 @@ func CheckTarget(p, home string) error {
 			}
 		}
 	}
+
+	// Identity checks. The raw spelling is stat-ed too: the OS resolves ".."
+	// after symlinks, which Clean does not.
+	spellings := append(slices.Clone(pf), p)
+	pst := statAll(spellings)
+	var homeSt []os.FileInfo
+	for _, h := range hf {
+		homeSt = append(homeSt, statAll([]string{h})...)
+	}
+	var ancSt []os.FileInfo
+	for _, h := range hf {
+		ancSt = append(ancSt, statAll(ancestors(h)[1:])...)
+	}
+	for _, fi := range pst {
+		if sameAny(fi, homeSt) {
+			return errors.New("home folder")
+		}
+		if sameAny(fi, ancSt) {
+			return errors.New("contains the home folder")
+		}
+	}
+	cloudSt := statAll(cloud)
+	// p is, or lies under, a cloud folder: some existing ancestor of p is one.
+	for _, x := range spellings {
+		var chain []string
+		if x == p {
+			chain = ancestorsRaw(x)
+		} else {
+			chain = ancestors(x)
+		}
+		for _, a := range statAll(chain) {
+			if sameAny(a, cloudSt) {
+				return errors.New("in cloud storage")
+			}
+		}
+	}
+	// p contains a cloud folder: an ancestor of an existing cloud folder is p.
+	for _, c := range cloud {
+		if _, err := os.Stat(c); err != nil {
+			continue
+		}
+		for _, a := range statAll(ancestors(c)) {
+			if sameAny(a, pst) {
+				return errors.New("contains cloud storage")
+			}
+		}
+	}
 	return nil
+}
+
+// ancestorsRaw is ancestors without cleaning the first element first.
+func ancestorsRaw(p string) []string {
+	out := []string{p}
+	return append(out, ancestors(filepath.Dir(p))...)
 }

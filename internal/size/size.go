@@ -76,6 +76,7 @@ type item struct {
 type walker struct {
 	rootDev uint64
 	skip    map[string]struct{}
+	skipFi  []fs.FileInfo // identity of Options.Skip entries that exist
 	seen    *InodeSet
 
 	mu      sync.Mutex
@@ -118,6 +119,7 @@ func Measure(ctx context.Context, root string, opt Options) (Result, error) {
 	for _, p := range opt.Skip {
 		w.skip[filepath.Clean(p)] = struct{}{}
 	}
+	w.skipFi = statSkips(opt.Skip)
 	_, w.rootDev, _, _, _ = statInfo(fi)
 	if w.bd > 0 {
 		w.res.Dirs = map[string]int64{}
@@ -177,7 +179,7 @@ func (w *walker) merge(t *total) {
 // admit decides whether directory dir should be entered, adding its own
 // blocks to t when it is.
 func (w *walker) admit(t *total, dir string, fi fs.FileInfo) bool {
-	if _, skipped := w.skip[dir]; skipped {
+	if _, skipped := w.skip[dir]; skipped || sameAsAny(fi, w.skipFi) {
 		return false
 	}
 	bytes, dev, _, _, ok := statInfo(fi)
@@ -324,6 +326,7 @@ func Newest(ctx context.Context, root string, skip []string, after time.Time) (t
 	for _, p := range skip {
 		skipSet[filepath.Clean(p)] = struct{}{}
 	}
+	skipFi := statSkips(skip)
 	_, rootDev, _, _, _ := statInfo(fi)
 	var newest time.Time
 	incomplete := false
@@ -346,7 +349,7 @@ func Newest(ctx context.Context, root string, skip []string, after time.Time) (t
 				continue
 			}
 			if efi.IsDir() {
-				if _, skipped := skipSet[p]; skipped {
+				if _, skipped := skipSet[p]; skipped || sameAsAny(efi, skipFi) {
 					continue
 				}
 				if _, dev, _, _, ok := statInfo(efi); ok && dev != rootDev {
@@ -375,7 +378,7 @@ func Newest(ctx context.Context, root string, skip []string, after time.Time) (t
 		}
 		return time.Time{}, nil
 	}
-	if _, skipped := skipSet[abs]; skipped {
+	if _, skipped := skipSet[abs]; skipped || sameAsAny(fi, skipFi) {
 		return time.Time{}, nil
 	}
 	done, err := walk(abs)
@@ -386,4 +389,25 @@ func Newest(ctx context.Context, root string, skip []string, after time.Time) (t
 		return newest, fmt.Errorf("%s: %w", abs, ErrIncomplete)
 	}
 	return newest, nil
+}
+
+// statSkips stats the skip entries that exist, so a directory can be skipped
+// by file identity (another spelling of the same directory) as well as by name.
+func statSkips(skip []string) []fs.FileInfo {
+	var out []fs.FileInfo
+	for _, p := range skip {
+		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+			out = append(out, fi)
+		}
+	}
+	return out
+}
+
+func sameAsAny(fi fs.FileInfo, set []fs.FileInfo) bool {
+	for _, o := range set {
+		if os.SameFile(fi, o) {
+			return true
+		}
+	}
+	return false
 }

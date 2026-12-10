@@ -401,3 +401,31 @@ func TestDevice(t *testing.T) {
 		t.Fatalf("dev=%d ok=%v", dev, ok)
 	}
 }
+
+func TestMeasureSkipBySameFile(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	writeFile(t, filepath.Join(real, "keep", "k"), 1<<20)
+	writeFile(t, filepath.Join(real, "cloud", "c"), 1<<20)
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	// The skip entry spells the directory through a symlink.
+	res, err := Measure(context.Background(), real, Options{Skip: []string{filepath.Join(link, "cloud")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Files != 1 {
+		t.Fatalf("files = %d, want 1 (cloud skipped by identity)", res.Files)
+	}
+	// Newest honours the same identity skip: the skipped dir is the only recent one.
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(filepath.Join(real, "keep", "k"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	newest, err := Newest(context.Background(), real, []string{filepath.Join(link, "cloud")}, time.Time{})
+	if err != nil || newest.After(old.Add(time.Second)) {
+		t.Fatalf("newest = %v, %v", newest, err)
+	}
+}
