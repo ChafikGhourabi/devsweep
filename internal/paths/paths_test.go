@@ -264,6 +264,7 @@ func TestCheckTargetDanglingSymlink(t *testing.T) {
 		mustSymlink(t, filepath.Join(home, "loop"+strconv.Itoa(i+1)), filepath.Join(home, "loop"+strconv.Itoa(i)))
 	}
 	mustSymlink(t, filepath.Join(home, "loop0"), filepath.Join(home, "loop50"))
+	// Termination is all this checks: a symlink loop must not hang or panic.
 	_ = CheckTarget(filepath.Join(home, "loop0"), home)
 }
 
@@ -321,4 +322,28 @@ func TestIgnored(t *testing.T) {
 			t.Errorf("Ignored(%q) = true", p)
 		}
 	}
+}
+
+func TestCheckTargetDanglingThroughSymlinkedParent(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "h")
+	mustMkdir(t, filepath.Join(home, "Library", "CloudStorage"))
+	mustMkdir(t, filepath.Join(home, "a", "b"))
+	mustSymlink(t, filepath.Join(home, "a", "b"), filepath.Join(home, "link"))
+	mustSymlink(t, "../../Library/CloudStorage/x", filepath.Join(home, "a", "b", "gone"))
+	wantReason(t, filepath.Join(home, "link", "gone"), home, "in cloud storage")
+}
+
+func TestCheckTargetDanglingMidPath(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "h")
+	mustMkdir(t, filepath.Join(home, "Library", "CloudStorage"))
+	mustSymlink(t, filepath.Join(home, "Library", "CloudStorage", "y"), filepath.Join(home, "gone-dir"))
+	wantReason(t, filepath.Join(home, "gone-dir", "child"), home, "in cloud storage")
 }

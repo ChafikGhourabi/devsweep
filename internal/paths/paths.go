@@ -142,7 +142,11 @@ outer:
 					return filepath.Join(append([]string{q}, rest...)...)
 				}
 				if !filepath.IsAbs(t) {
-					t = filepath.Join(filepath.Dir(q), t)
+					dir := filepath.Dir(q)
+					if r, err := filepath.EvalSymlinks(dir); err == nil {
+						dir = r
+					}
+					t = filepath.Join(dir, t)
 				}
 				cur = filepath.Join(append([]string{filepath.Clean(t)}, rest...)...)
 				continue outer
@@ -164,8 +168,9 @@ func Under(p, dir string) (rel string, ok bool) {
 	if !filepath.IsAbs(p) || !filepath.IsAbs(dir) {
 		return "", false
 	}
+	pf := forms(p)
 	for _, d := range forms(dir) {
-		for _, x := range forms(p) {
+		for _, x := range pf {
 			if x == d {
 				return ".", true
 			}
