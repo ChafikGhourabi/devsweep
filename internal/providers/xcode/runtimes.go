@@ -46,12 +46,13 @@ func (runtimes) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, 
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("parse simctl runtimes: %w", err)
 	}
-	// Busy detection is best effort: if the devices list fails, assume idle.
-	booted := map[string]bool{}
-	if devs, err := listDevices(ctx, env); err == nil {
+	// Fail closed: if the devices list fails, every runtime is busy.
+	running := map[string]bool{}
+	devs, devErr := listDevices(ctx, env)
+	if devErr == nil {
 		for _, d := range devs {
-			if d.State == "Booted" {
-				booted[d.runtimeKey] = true
+			if d.State != "Shutdown" {
+				running[d.runtimeKey] = true
 			}
 		}
 	}
@@ -76,8 +77,10 @@ func (runtimes) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, 
 			Clean:  []string{"xcrun", "simctl", "runtime", "delete", r.Identifier},
 			Notes:  "Re-download from Xcode › Settings › Components",
 		}
-		if booted[r.RuntimeIdentifier] {
-			c.Busy, c.BusyReason = true, "a simulator on this runtime is booted"
+		if devErr != nil {
+			c.Busy, c.BusyReason = true, "could not check running simulators"
+		} else if running[r.RuntimeIdentifier] {
+			c.Busy, c.BusyReason = true, "a simulator on this runtime is running"
 		}
 		out = append(out, c)
 	}

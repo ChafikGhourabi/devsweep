@@ -44,7 +44,7 @@ func TestSimulatorsUnavailableGrouped(t *testing.T) {
 	if g.Suffix != "unavailable" || g.Risk != rules.Safe || len(g.Paths) != 2 || g.Name != "Simulators on removed runtimes (2)" {
 		t.Fatalf("got %+v", g)
 	}
-	if strings.Join(g.Clean, " ") != "xcrun simctl delete unavailable" {
+	if strings.Join(g.Clean, " ") != "xcrun simctl delete CCCC-3333 DDDD-4444" {
 		t.Fatalf("clean %v", g.Clean)
 	}
 	if len(cands) != 3 {
@@ -165,5 +165,70 @@ func TestXcodeProvidersSkipWithoutCommandLineTools(t *testing.T) {
 		if len(r.Calls) != 1 {
 			t.Errorf("%s: calls %v", name, r.Calls)
 		}
+	}
+}
+
+func TestSimulatorsScopeNegative(t *testing.T) {
+	e := env(t, nil)
+	paths := []string{
+		"Library/Developer/CoreSimulator/Devices/GGGG/data",
+		"@HOME@/Library/Developer/CoreSimulator/Devices/../../outside/EEEE/data",
+		"@HOME@/Library/Developer/CoreSimulator/Devices/data",
+		"@HOME@/Library/Developer/CoreSimulator/Devices/FFFF/sub/data",
+	}
+	var devs []string
+	for i, p := range paths {
+		avail := "true"
+		if i%2 == 1 {
+			avail = "false"
+		}
+		devs = append(devs, `{"udid":"U`+string(rune('A'+i))+`","name":"N","state":"Shutdown","isAvailable":`+avail+`,"dataPath":"`+p+`"}`)
+	}
+	body := strings.ReplaceAll(`{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-5":[`+strings.Join(devs, ",")+`]}}`, "@HOME@", e.Home)
+	e.Runner = &execx.FakeRunner{Out: map[string][]byte{devicesKey: []byte(body)}}
+	var warns []string
+	e = audit.WithWarn(e, func(r string) { warns = append(warns, r) })
+	cands, err := NewSimulators().Collect(context.Background(), e)
+	if err != nil || len(cands) != 0 {
+		t.Fatalf("got %+v %v", cands, err)
+	}
+	if len(warns) != 4 {
+		t.Fatalf("warns %v", warns)
+	}
+	for _, w := range warns {
+		if !strings.HasPrefix(w, "xcode-simulators: dropped ") || !strings.HasSuffix(w, " (outside "+filepath.Join(e.Home, "Library/Developer/CoreSimulator/Devices")+")") {
+			t.Errorf("warn %q", w)
+		}
+	}
+}
+
+func TestSimulatorsBusyStates(t *testing.T) {
+	e := env(t, nil)
+	body := `{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-5":[
+{"udid":"S1","name":"A","state":"Booting","isAvailable":true,"dataPath":"@HOME@/Library/Developer/CoreSimulator/Devices/S1/data"},
+{"udid":"S2","name":"B","state":"Shutting Down","isAvailable":true,"dataPath":"@HOME@/Library/Developer/CoreSimulator/Devices/S2/data"}]}}`
+	body = strings.ReplaceAll(body, "@HOME@", e.Home)
+	e.Runner = &execx.FakeRunner{Out: map[string][]byte{devicesKey: []byte(body)}}
+	cands, err := NewSimulators().Collect(context.Background(), e)
+	if err != nil || len(cands) != 2 {
+		t.Fatalf("got %+v %v", cands, err)
+	}
+	if !cands[0].Busy || cands[0].BusyReason != "simulator is booting" || !cands[1].Busy || cands[1].BusyReason != "simulator is shutting down" {
+		t.Fatalf("got %+v", cands)
+	}
+}
+
+func TestRuntimesBusyWhenDevicesFail(t *testing.T) {
+	e := env(t, nil)
+	e.Runner = &execx.FakeRunner{
+		Out: map[string][]byte{runtimesKey: fixture(t, "runtimes.json", e.Home)},
+		Err: map[string]error{devicesKey: errors.New("exit 1")},
+	}
+	cands, err := NewRuntimes().Collect(context.Background(), e)
+	if err != nil || len(cands) != 1 {
+		t.Fatalf("got %+v %v", cands, err)
+	}
+	if !cands[0].Busy || cands[0].BusyReason != "could not check running simulators" {
+		t.Fatalf("got %+v", cands[0])
 	}
 }

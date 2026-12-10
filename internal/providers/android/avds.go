@@ -73,13 +73,14 @@ func readIni(p string) (map[string]string, error) {
 	return m, sc.Err()
 }
 
-// runningAVDs returns the names passed as `-avd <name>` in the process list.
-func runningAVDs(ctx context.Context, env audit.Env) map[string]bool {
+// runningAVDs returns the names passed as `-avd <name>` in the process list,
+// or ok=false when the process list could not be read.
+func runningAVDs(ctx context.Context, env audit.Env) (busy map[string]bool, ok bool) {
 	out, err := env.Runner.Run(ctx, "ps", "-A", "-o", "args=")
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	busy := map[string]bool{}
+	busy = map[string]bool{}
 	for _, line := range strings.Split(string(out), "\n") {
 		f := strings.Fields(line)
 		for i := 0; i+1 < len(f); i++ {
@@ -88,7 +89,7 @@ func runningAVDs(ctx context.Context, env audit.Env) map[string]bool {
 			}
 		}
 	}
-	return busy
+	return busy, true
 }
 
 func (avds) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, error) {
@@ -100,7 +101,7 @@ func (avds) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, erro
 		}
 		return nil, fmt.Errorf("read %s: %w", root, err)
 	}
-	busy := runningAVDs(ctx, env)
+	busy, psOK := runningAVDs(ctx, env)
 	var out []audit.Candidate
 	for _, e := range entries {
 		fn := e.Name()
@@ -116,11 +117,24 @@ func (avds) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, erro
 		if dir == "" && ini["path.rel"] != "" {
 			dir = filepath.Join(filepath.Dir(root), ini["path.rel"])
 		}
-		if dir == "" || !within(root, dir) {
+		if dir == "" {
+			continue
+		}
+		if !within(root, dir) {
+			env.Warn(fmt.Sprintf("android-avds: dropped %s (outside %s)", dir, root))
 			continue
 		}
 		dir = filepath.Clean(dir)
-		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		st, err := os.Lstat(dir)
+		if err != nil {
+			continue
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			env.Warn(fmt.Sprintf("android-avds: dropped %s (symlink)", dir))
+			continue
+		}
+		if !st.IsDir() {
+			env.Warn(fmt.Sprintf("android-avds: dropped %s (not a directory)", dir))
 			continue
 		}
 		label := "Android emulator " + name
@@ -133,7 +147,9 @@ func (avds) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, erro
 			Clean: []string{"avdmanager", "delete", "avd", "-n", name},
 			Notes: "Snapshots and installed apps are lost; recreate it in Device Manager",
 		}
-		if busy[name] {
+		if !psOK {
+			c.Busy, c.BusyReason = true, "could not check running emulators"
+		} else if busy[name] {
 			c.Busy, c.BusyReason = true, "emulator is running"
 		}
 		out = append(out, c)

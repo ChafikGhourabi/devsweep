@@ -113,7 +113,7 @@ func (provider) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, 
 		}
 	}
 	for _, c := range v.Containers {
-		if c.State != "running" {
+		if c.State == "exited" || c.State == "created" || c.State == "dead" {
 			stopped += sizeOrZero(c.Size)
 			nStopped++
 		}

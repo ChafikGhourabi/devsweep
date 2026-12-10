@@ -149,13 +149,34 @@ func TestAVDBusyExactName(t *testing.T) {
 	}
 }
 
-func TestAVDPsFailureNotBusy(t *testing.T) {
+func TestAVDPsFailureBusy(t *testing.T) {
 	e, root := newEnv(t, "")
 	e.Runner = &execx.FakeRunner{Err: map[string]error{psKey: errors.New("boom")}}
 	avd(t, root, "Pixel_9", "")
 	cands := collect(t, e)
-	if len(cands) != 1 || cands[0].Busy {
+	if len(cands) != 1 || !cands[0].Busy || cands[0].BusyReason != "could not check running emulators" {
 		t.Fatalf("got %+v", cands)
+	}
+}
+
+func TestAVDSymlinkedDirSkipped(t *testing.T) {
+	e, root := newEnv(t, "")
+	target := filepath.Join(root, "real.avd")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "Linked.avd")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	write(t, filepath.Join(root, "Linked.ini"), "path="+link+"\n")
+	var warns []string
+	e = audit.WithWarn(e, func(r string) { warns = append(warns, r) })
+	if cands := collect(t, e); len(cands) != 0 {
+		t.Fatalf("got %+v", cands)
+	}
+	if len(warns) != 1 || warns[0] != "android-avds: dropped "+link+" (symlink)" {
+		t.Fatalf("warns %v", warns)
 	}
 }
 

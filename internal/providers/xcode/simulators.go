@@ -99,7 +99,8 @@ func (simulators) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate
 		return nil, err
 	}
 	root := filepath.Join(env.Home, "Library/Developer/CoreSimulator/Devices")
-	var unavailable []string
+	type unavail struct{ dir, udid string }
+	var unavailable []unavail
 	var out []audit.Candidate
 	for _, d := range devs {
 		if d.DataPath == "" {
@@ -107,10 +108,11 @@ func (simulators) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate
 		}
 		dir := filepath.Clean(filepath.Dir(d.DataPath))
 		if filepath.Dir(dir) != root {
+			env.Warn(fmt.Sprintf("xcode-simulators: dropped %s (outside %s)", dir, root))
 			continue
 		}
 		if !d.IsAvailable {
-			unavailable = append(unavailable, dir)
+			unavailable = append(unavailable, unavail{dir, d.UDID})
 			continue
 		}
 		c := audit.Candidate{
@@ -121,19 +123,25 @@ func (simulators) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate
 			Clean:  []string{"xcrun", "simctl", "delete", d.UDID},
 			Notes:  "Apps and data installed on this simulator are lost",
 		}
-		if d.State == "Booted" {
-			c.Busy, c.BusyReason = true, "simulator is booted"
+		if d.State != "Shutdown" {
+			c.Busy, c.BusyReason = true, "simulator is "+strings.ToLower(d.State)
 		}
 		out = append(out, c)
 	}
 	if len(unavailable) > 0 {
-		sort.Strings(unavailable)
+		sort.Slice(unavailable, func(i, j int) bool { return unavailable[i].dir < unavailable[j].dir })
+		dirs := make([]string, len(unavailable))
+		clean := []string{"xcrun", "simctl", "delete"}
+		for i, u := range unavailable {
+			dirs[i] = u.dir
+			clean = append(clean, u.udid)
+		}
 		group := audit.Candidate{
 			Suffix: "unavailable",
 			Name:   fmt.Sprintf("Simulators on removed runtimes (%d)", len(unavailable)),
 			Risk:   rules.Safe,
-			Paths:  unavailable,
-			Clean:  []string{"xcrun", "simctl", "delete", "unavailable"},
+			Paths:  dirs,
+			Clean:  clean,
 			Notes:  "Their runtime is gone; they can never boot again",
 		}
 		out = append([]audit.Candidate{group}, out...)
