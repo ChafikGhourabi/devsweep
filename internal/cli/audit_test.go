@@ -435,3 +435,31 @@ func TestCleanHow(t *testing.T) {
 		}
 	}
 }
+
+func TestInspectShowsSkipsWithItems(t *testing.T) {
+	deps, home := fixture(t)
+	for _, f := range []string{"kids/old/a.bin", "kids/new/b.bin"} {
+		p := filepath.Join(home, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, make([]byte, 1<<20), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().AddDate(0, 0, -100)
+	if err := os.Chtimes(filepath.Join(home, "kids/old/a.bin"), past, past); err != nil {
+		t.Fatal(err)
+	}
+	deps.Rules = []rules.Rule{{ID: "kids", Name: "Kids", Category: "c", Risk: rules.Safe,
+		EachChild: true, MinAgeDays: 30, Paths: []rules.PathSpec{{Path: "~/kids"}}}}
+	for _, arg := range []string{"kids", "c", "kids/old"} {
+		out, _, err := run(t, deps, "inspect", arg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "kids/old") || !strings.Contains(out, "kids: newer than 30 days") {
+			t.Errorf("inspect %s: want the kept item and the skip reason:\n%s", arg, out)
+		}
+	}
+}

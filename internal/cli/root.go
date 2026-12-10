@@ -38,6 +38,9 @@ func NewRootCmdWith(out io.Writer, deps Deps) *cobra.Command {
 func Execute() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Restore default signal handling as soon as the first Ctrl-C cancels the
+	// context, so a second Ctrl-C kills the process even if a walk is slow.
+	context.AfterFunc(ctx, stop)
 	err := NewRootCmd(os.Stdout).ExecuteContext(ctx)
 	code := exitCode(err)
 	switch code {

@@ -53,6 +53,24 @@ func newInspectCmd(out io.Writer, deps Deps) *cobra.Command {
 				}
 				printItem(out, it, sources[it.RuleID], st.Env.Home)
 			}
+			// Items do not hide what was dropped: show the skip reasons of
+			// every rule or provider involved, and of the category asked for.
+			involved := map[string]bool{x: true}
+			for _, it := range matched {
+				involved[it.RuleID] = true
+			}
+			var rel []audit.Skip
+			for _, sk := range rep.Skipped {
+				if involved[sk.RuleID] || sk.Category == x {
+					rel = append(rel, sk)
+				}
+			}
+			if len(rel) > 0 {
+				fmt.Fprintln(out)
+				for _, sk := range rel {
+					fmt.Fprintf(out, "%s: %s\n", sk.RuleID, sk.Reason)
+				}
+			}
 			return nil
 		},
 	}
