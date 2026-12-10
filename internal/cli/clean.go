@@ -57,7 +57,11 @@ func newCleanEngine(st state, lg clean.Logger, runID string) *clean.Engine {
 func longRunner(st state) execx.Runner {
 	runner := st.Env.Runner
 	if st.RealEnv {
-		runner = execx.OSRunner{Timeout: st.Cfg.CleanTimeout}
+		timeout := st.Cfg.CleanTimeout
+		if timeout <= 0 {
+			timeout = 30 * time.Minute
+		}
+		runner = execx.OSRunner{Timeout: timeout}
 	}
 	st.Trash.Runner = runner
 	return runner
@@ -158,7 +162,7 @@ func runClean(cmd *cobra.Command, out io.Writer, deps Deps, a cleanArgs) error {
 		lk, err := lock.Acquire(filepath.Join(st.Dirs.State, "lock"))
 		switch {
 		case errors.Is(err, lock.ErrHeld):
-			return errors.New("another devsweep clean is running")
+			return errTrashLockHeld
 		case err != nil:
 			return err
 		}
@@ -245,7 +249,7 @@ func runClean(cmd *cobra.Command, out io.Writer, deps Deps, a cleanArgs) error {
 		return nil // printPlan already said so
 	}
 
-	res := eng.Run(ctx, plan, approve)
+	res := markInterrupted(eng.Run(ctx, plan, approve), askErr)
 	if res.LogErr != nil {
 		fmt.Fprintf(errw, "warning: could not write log: %v\n", res.LogErr)
 	}
@@ -263,6 +267,15 @@ func runClean(cmd *cobra.Command, out io.Writer, deps Deps, a cleanArgs) error {
 		return &ExitError{Code: code}
 	}
 	return nil
+}
+
+// markInterrupted flags a run that ended because a prompt was cancelled
+// (Ctrl-C at an -i question), so the JSON and the exit code say interrupted.
+func markInterrupted(res clean.Result, askErr error) clean.Result {
+	if askErr != nil {
+		res.Interrupted = true
+	}
+	return res
 }
 
 // ifJSON returns to when json is set, else w. Notices must not corrupt JSON.
@@ -311,7 +324,32 @@ func autoPurge(ctx context.Context, st state, lg clean.Logger, runID string, w, 
 	}
 	var purged int
 	var freed int64
-	for _, id := range ids {
+	// fail returns the log error: exit 2 once anything was purged (the run is
+	// no longer "before any change"), a plain error otherwise.
+	fail := func(err error) error {
+		if purged > 0 {
+			fmt.Fprintf(w, "purged %d expired trash entries (freed %s)\n", purged, format.Bytes(freed))
+			return &ExitError{Code: 2, Err: err}
+		}
+		return err
+	}
+	for i, id := range ids {
+		if cerr := ctx.Err(); cerr != nil {
+			// Ctrl-C: the ids not yet purged get a terminal line.
+			var lerr error
+			for _, rest := range ids[i:] {
+				if e := entry(rest, runlog.ResultError, errors.New("interrupted")); e != nil && lerr == nil {
+					lerr = e
+				}
+			}
+			if purged > 0 {
+				fmt.Fprintf(w, "purged %d expired trash entries (freed %s)\n", purged, format.Bytes(freed))
+			}
+			if lerr != nil {
+				fmt.Fprintf(errw, "warning: could not write log: %v\n", lerr)
+			}
+			return cerr
+		}
 		n, f, perr := st.Trash.Purge(ctx, []string{id})
 		if perr == nil && n == 1 {
 			purged++
@@ -325,7 +363,7 @@ func autoPurge(ctx context.Context, st state, lg clean.Logger, runID string, w, 
 			err = entry(id, runlog.ResultError, perr)
 		}
 		if err != nil {
-			return err
+			return fail(err)
 		}
 	}
 	if purged > 0 {

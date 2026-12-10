@@ -416,7 +416,7 @@ func TestCleanLockHeld(t *testing.T) {
 	}
 	r := runC(t, deps, "", false, "clean", "--yes")
 	_ = lk.Release()
-	if r.code != 1 || !strings.Contains(r.errs, "another devsweep clean is running") || !exists(filepath.Join(w.Home, "c/aa/f.bin")) {
+	if r.code != 1 || !strings.Contains(r.errs, "another devsweep clean, restore or purge is running") || !exists(filepath.Join(w.Home, "c/aa/f.bin")) {
 		t.Fatalf("code=%d errs=%q", r.code, r.errs)
 	}
 	// A stale lock file (nobody holds it) does not block.
@@ -862,5 +862,112 @@ func TestCleanCommandRuleWithIgnoredSubfolderNotRun(t *testing.T) {
 	dry := runC(t, deps, "", false, "clean", "--dry-run", "--json")
 	if !strings.Contains(dry.out, `"reason": "contains excluded paths"`) {
 		t.Errorf("dry-run json: %s", dry.out)
+	}
+}
+
+// hookLog records entries and calls fn on each.
+type hookLog struct {
+	entries []runlog.Entry
+	fn      func(runlog.Entry) error
+}
+
+func (h *hookLog) Append(e runlog.Entry) error {
+	h.entries = append(h.entries, e)
+	if h.fn != nil {
+		return h.fn(e)
+	}
+	return nil
+}
+
+func TestAutoPurgeInterruptedBetweenIDs(t *testing.T) {
+	w, deps := cleanWorld(t, threeRules()...)
+	first := plantExpiredID(t, w.State, "20200101-000000-1")
+	second := plantExpiredID(t, w.State, "20200101-000000-2")
+	st, err := deps.resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	lg := &hookLog{fn: func(e runlog.Entry) error {
+		if e.Result == runlog.ResultOK {
+			cancel() // Ctrl-C right after the first purge
+		}
+		return nil
+	}}
+	err = autoPurge(ctx, st, lg, "run", io.Discard, io.Discard)
+	if exitCode(err) != 130 {
+		t.Fatalf("err = %v, code %d", err, exitCode(err))
+	}
+	// The order is the store's; whichever went first is purged, the other is
+	// left and logged as interrupted.
+	gone1, gone2 := !exists(first), !exists(second)
+	if gone1 == gone2 {
+		t.Fatalf("exactly one entry must be purged: first gone=%v second gone=%v", gone1, gone2)
+	}
+	left := "20200101-000000-1"
+	if gone1 {
+		left = "20200101-000000-2"
+	}
+	last := lg.entries[len(lg.entries)-1]
+	if last.Entry != left || last.Result != runlog.ResultError || last.Error != "interrupted" {
+		t.Errorf("last log line %+v, want %s interrupted", last, left)
+	}
+}
+
+func TestAutoPurgeLogFailureAfterPurgeExits2(t *testing.T) {
+	w, deps := cleanWorld(t, threeRules()...)
+	old := plantExpired(t, w.State)
+	st, err := deps.resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lg := &hookLog{fn: func(e runlog.Entry) error {
+		if e.Result == runlog.ResultOK {
+			return errors.New("disk full")
+		}
+		return nil
+	}}
+	err = autoPurge(context.Background(), st, lg, "run", io.Discard, io.Discard)
+	if exitCode(err) != 2 || exists(old) {
+		t.Errorf("err=%v code=%d kept=%v", err, exitCode(err), exists(old))
+	}
+}
+
+func TestMarkInterruptedFromPromptCancel(t *testing.T) {
+	res := markInterrupted(clean.Result{}, context.Canceled)
+	if !res.Interrupted || res.ExitCode() != 130 || runJSON(clean.Plan{}, res)["interrupted"] != true {
+		t.Errorf("%+v", res)
+	}
+	if markInterrupted(clean.Result{}, nil).Interrupted {
+		t.Error("no cancel, but interrupted")
+	}
+}
+
+func TestLongRunnerZeroTimeoutDefaults(t *testing.T) {
+	_, deps := cleanWorld(t, threeRules()...)
+	st, err := deps.resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.RealEnv = true
+	st.Cfg.CleanTimeout = 0
+	r, ok := longRunner(st).(execx.OSRunner)
+	if !ok || r.Timeout != 30*time.Minute {
+		t.Errorf("runner = %#v", longRunner(st))
+	}
+}
+
+func TestAuditWarnsWhenTrashRootsUnreadable(t *testing.T) {
+	w, deps := cleanWorld(t, threeRules()...)
+	if err := os.MkdirAll(filepath.Join(w.State, "trash"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.State, "trash", "volumes.json"), []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := runC(t, deps, "", false, "audit")
+	if r.code != 0 || !strings.Contains(r.errs, "warning: trash roots could not be read") {
+		t.Errorf("code=%d errs=%q", r.code, r.errs)
 	}
 }

@@ -28,6 +28,9 @@ func newAuditCmd(out io.Writer, deps Deps) *cobra.Command {
 			}
 			warnSkipped(cmd.ErrOrStderr(), st.Warnings)
 			warnConfig(cmd.ErrOrStderr(), st.ConfigWarnings)
+			if st.RootsErr != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: trash roots could not be read, so volume trash folders are not hidden: %v\n", st.RootsErr)
+			}
 			rep, err := audit.Run(cmd.Context(), st.Rules, st.Env)
 			if err != nil {
 				return err
