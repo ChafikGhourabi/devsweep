@@ -401,3 +401,34 @@ func TestLoadDirKeepsValidSiblings(t *testing.T) {
 		t.Fatalf("rs=%v ws=%v err=%v", rs, ws, err)
 	}
 }
+
+func TestValidateAgeAndPathErrors(t *testing.T) {
+	cases := map[string]struct {
+		mut  func(*Rule)
+		want string
+	}{
+		"negative age":      {func(r *Rule) { r.EachChild, r.MinAgeDays = true, -1 }, "min_age_days must not be negative"},
+		"age without child": {func(r *Rule) { r.MinAgeDays = 30 }, "min_age_days needs each_child"},
+		"relative path":     {func(r *Rule) { r.Paths = []PathSpec{{Path: "cache/x"}} }, "path must be absolute or start with ~: cache/x"},
+		"tilde user":        {func(r *Rule) { r.Paths = []PathSpec{{Path: "~bob/x"}} }, "path must be absolute or start with ~: ~bob/x"},
+	}
+	for name, tc := range cases {
+		r := valid()
+		tc.mut(&r)
+		if err := r.Validate(); err == nil || err.Error() != tc.want {
+			t.Errorf("%s: %v, want %q", name, err, tc.want)
+		}
+	}
+	for _, p := range []string{"~", "~/a", "/abs", "$HOME/x", "${XDG_CACHE_HOME}/x"} {
+		r := valid()
+		r.Paths = []PathSpec{{Path: p}}
+		if err := r.Validate(); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	r := valid()
+	r.EachChild, r.MinAgeDays = true, 30
+	if err := r.Validate(); err != nil {
+		t.Errorf("valid each_child age: %v", err)
+	}
+}

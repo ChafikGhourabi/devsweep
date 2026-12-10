@@ -95,6 +95,15 @@ func (r Rule) Validate() error {
 		if p.Path == "" && len(p.Command) == 0 {
 			return fmt.Errorf("paths[%d]: path or command is required", i)
 		}
+		if p.Path != "" && !absoluteSpec(p.Path) {
+			return fmt.Errorf("path must be absolute or start with ~: %s", p.Path)
+		}
+	}
+	if r.MinAgeDays < 0 {
+		return errors.New("min_age_days must not be negative")
+	}
+	if r.MinAgeDays > 0 && !r.EachChild {
+		return errors.New("min_age_days needs each_child")
 	}
 	if r.EachChild {
 		if err := r.validateEachChild(); err != nil {
@@ -112,6 +121,12 @@ func (r Rule) Validate() error {
 		}
 	}
 	return nil
+}
+
+// absoluteSpec reports whether a static path spec will be absolute once "~"
+// and variables are expanded: it starts with "/", "$", or is "~" or "~/...".
+func absoluteSpec(p string) bool {
+	return strings.HasPrefix(p, "/") || strings.HasPrefix(p, "$") || p == "~" || strings.HasPrefix(p, "~/")
 }
 
 // AppliesTo reports whether the rule applies on goos; empty Platforms means all.
