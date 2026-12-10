@@ -217,3 +217,23 @@ func TestDockerInfoTimeoutIsError(t *testing.T) {
 		}
 	}
 }
+
+func TestDockerStoppedStates(t *testing.T) {
+	env, r := newEnv(t)
+	r.Out[dfvKey] = []byte(`{"Images":[],"Volumes":[],"Containers":[
+{"State":"exited","Size":"1MB"},{"State":"created","Size":"2MB"},{"State":"dead","Size":"4MB"},
+{"State":"paused","Size":"8MB"},{"State":"restarting","Size":"16MB"},{"State":"running","Size":"32MB"}]}`)
+	cands, err := New().Collect(context.Background(), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cands {
+		if c.Suffix == "stopped-containers" {
+			if c.Name != "Docker stopped containers (3)" || c.Bytes != 7000000 {
+				t.Fatalf("got %+v", c)
+			}
+			return
+		}
+	}
+	t.Fatalf("no stopped-containers candidate: %+v", cands)
+}

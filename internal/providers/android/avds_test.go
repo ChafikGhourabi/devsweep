@@ -149,13 +149,34 @@ func TestAVDBusyExactName(t *testing.T) {
 	}
 }
 
-func TestAVDPsFailureNotBusy(t *testing.T) {
+func TestAVDPsFailureBusy(t *testing.T) {
 	e, root := newEnv(t, "")
 	e.Runner = &execx.FakeRunner{Err: map[string]error{psKey: errors.New("boom")}}
 	avd(t, root, "Pixel_9", "")
 	cands := collect(t, e)
-	if len(cands) != 1 || cands[0].Busy {
+	if len(cands) != 1 || !cands[0].Busy || cands[0].BusyReason != "could not check running emulators" {
 		t.Fatalf("got %+v", cands)
+	}
+}
+
+func TestAVDSymlinkedDirSkipped(t *testing.T) {
+	e, root := newEnv(t, "")
+	target := filepath.Join(root, "real.avd")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "Linked.avd")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	write(t, filepath.Join(root, "Linked.ini"), "path="+link+"\n")
+	var warns []string
+	e = audit.WithWarn(e, func(r string) { warns = append(warns, r) })
+	if cands := collect(t, e); len(cands) != 0 {
+		t.Fatalf("got %+v", cands)
+	}
+	if len(warns) != 1 || warns[0] != "dropped "+link+" (symlink)" {
+		t.Fatalf("warns %v", warns)
 	}
 }
 
@@ -180,5 +201,54 @@ func TestAVDsMissingDir(t *testing.T) {
 	_, err := NewAVDs().Collect(context.Background(), e)
 	if !errors.Is(err, audit.ErrNotFound) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestAVDDropWarnings(t *testing.T) {
+	e, root := newEnv(t, "")
+	file := filepath.Join(root, "afile")
+	write(t, file, "x")
+	write(t, filepath.Join(root, "NotDir.ini"), "path="+file+"\n")
+	write(t, filepath.Join(root, "Out.ini"), "path=/tmp/elsewhere.avd\n")
+	write(t, filepath.Join(root, "Gone.ini"), "path="+filepath.Join(root, "gone.avd")+"\n")
+	var warns []string
+	e = audit.WithWarn(e, func(r string) { warns = append(warns, r) })
+	if cands := collect(t, e); len(cands) != 0 {
+		t.Fatalf("got %+v", cands)
+	}
+	want := map[string]bool{
+		"dropped " + file + " (not a directory)":            true,
+		"dropped /tmp/elsewhere.avd (outside " + root + ")": true,
+	}
+	if len(warns) != 2 || !want[warns[0]] || !want[warns[1]] {
+		t.Fatalf("warns %v", warns)
+	}
+}
+
+func TestAVDLstatErrorWarned(t *testing.T) {
+	e, root := newEnv(t, "")
+	locked := filepath.Join(root, "locked")
+	if err := os.MkdirAll(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(locked, "X.avd")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(root, "X.ini"), "path="+dir+"\n")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Skip("chmod unavailable")
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	if _, err := os.Lstat(dir); err == nil {
+		t.Skip("running as a user that ignores permissions")
+	}
+	var warns []string
+	e = audit.WithWarn(e, func(r string) { warns = append(warns, r) })
+	if cands := collect(t, e); len(cands) != 0 {
+		t.Fatalf("got %+v", cands)
+	}
+	if len(warns) != 1 || !strings.HasPrefix(warns[0], "dropped "+dir+" (") || !strings.Contains(warns[0], "permission denied") {
+		t.Fatalf("warns %v", warns)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -25,6 +26,7 @@ type PathSpec struct {
 	Path    string   `yaml:"path"`
 	Command []string `yaml:"command"`
 	OS      []string `yaml:"os"`
+	Key     string   `yaml:"key"`
 }
 
 // UnmarshalYAML accepts a plain string or a mapping.
@@ -93,6 +95,20 @@ func (r Rule) Validate() error {
 		if p.Path == "" && len(p.Command) == 0 {
 			return fmt.Errorf("paths[%d]: path or command is required", i)
 		}
+		if p.Path != "" && !absoluteSpec(p.Path) {
+			return fmt.Errorf("path must be absolute or start with ~: %s", p.Path)
+		}
+	}
+	if r.MinAgeDays < 0 {
+		return errors.New("min_age_days must not be negative")
+	}
+	if r.MinAgeDays > 0 && !r.EachChild {
+		return errors.New("min_age_days needs each_child")
+	}
+	if r.EachChild {
+		if err := r.validateEachChild(); err != nil {
+			return err
+		}
 	}
 	switch r.Risk {
 	case Safe, Review, Backup:
@@ -107,7 +123,35 @@ func (r Rule) Validate() error {
 	return nil
 }
 
+// absoluteSpec reports whether a static path spec will be absolute once "~"
+// and variables are expanded: it starts with "/", "$", or is "~" or "~/...".
+func absoluteSpec(p string) bool {
+	return strings.HasPrefix(p, "/") || strings.HasPrefix(p, "$") || p == "~" || strings.HasPrefix(p, "~/")
+}
+
 // AppliesTo reports whether the rule applies on goos; empty Platforms means all.
 func (r Rule) AppliesTo(goos string) bool {
 	return len(r.Platforms) == 0 || slices.Contains(r.Platforms, goos)
+}
+
+// validateEachChild checks the rules specific to each_child: no wildcards, and
+// with several paths a unique, well-formed key on every path. Keys depend on
+// the declaration only, never on the OS filter.
+func (r Rule) validateEachChild() error {
+	for i, p := range r.Paths {
+		if strings.ContainsAny(p.Path, "*?[") {
+			return fmt.Errorf("paths[%d]: each_child paths cannot use wildcards", i)
+		}
+	}
+	if len(r.Paths) < 2 {
+		return nil
+	}
+	keys := map[string]bool{}
+	for _, p := range r.Paths {
+		if !idRe.MatchString(p.Key) || keys[p.Key] {
+			return errors.New("each_child rule with several paths needs a unique key on every path")
+		}
+		keys[p.Key] = true
+	}
+	return nil
 }

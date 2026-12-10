@@ -269,11 +269,11 @@ func TestDoctorInvalidUserRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "skipped") || !strings.Contains(out, "bad.yaml") || !strings.Contains(out, "Full Disk Access: not required") {
+	if !strings.Contains(out, "warning: ") || !strings.Contains(out, "bad.yaml") || !strings.Contains(out, "Full Disk Access: not required") {
 		t.Errorf("%s", out)
 	}
 	_, errOut, err := run(t, deps, "audit")
-	if err != nil || !strings.Contains(errOut, "warning: skipped invalid rule file") {
+	if err != nil || !strings.Contains(errOut, "warning: ") {
 		t.Errorf("%v %q", err, errOut)
 	}
 }
@@ -385,6 +385,81 @@ func TestDoctorListsProviders(t *testing.T) {
 	for _, want := range []string{"providers:", "  fake-a  tools: zzxcrun ✓, zzgit ✗", "  fake-b  tools: none", "zzxcrun"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestIgnoreUnsetVariableIsError(t *testing.T) {
+	deps, _ := fixture(t)
+	if err := os.MkdirAll(deps.Dirs.Config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "ignore:\n  - \"$NOPE/x\"\n"
+	if err := os.WriteFile(filepath.Join(deps.Dirs.Config, "config.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := run(t, deps, "audit")
+	want := `config: ignore entry "$NOPE/x": unset variable $NOPE`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+func TestCLINilProviderIgnored(t *testing.T) {
+	deps, _ := fixture(t)
+	deps.Providers = []audit.Provider{nil, fakeProvider{
+		info: audit.ProviderInfo{ID: "fake-prov", Name: "Fake", Category: "x"},
+		err:  audit.ErrNotRunning,
+	}}
+	for _, args := range [][]string{{"rules", "list"}, {"inspect", "fake-prov"}, {"doctor"}} {
+		if _, _, err := run(t, deps, args...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+}
+
+func TestCleanHow(t *testing.T) {
+	cases := []struct {
+		name string
+		it   audit.Item
+		want string
+	}{
+		{"command", audit.Item{Risk: rules.Safe, Clean: []string{"uv", "cache", "prune"}}, "uv cache prune"},
+		{"backup with paths", audit.Item{Risk: rules.Backup, Paths: []string{"/x"}}, "move to trash"},
+		{"backup without paths", audit.Item{Risk: rules.Backup}, "export to trash"},
+		{"review with paths", audit.Item{Risk: rules.Review, Paths: []string{"/x"}}, "delete"},
+	}
+	for _, c := range cases {
+		if got := cleanHow(c.it); got != c.want {
+			t.Errorf("%s: cleanHow = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestInspectShowsSkipsWithItems(t *testing.T) {
+	deps, home := fixture(t)
+	for _, f := range []string{"kids/old/a.bin", "kids/new/b.bin"} {
+		p := filepath.Join(home, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, make([]byte, 1<<20), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().AddDate(0, 0, -100)
+	if err := os.Chtimes(filepath.Join(home, "kids/old/a.bin"), past, past); err != nil {
+		t.Fatal(err)
+	}
+	deps.Rules = []rules.Rule{{ID: "kids", Name: "Kids", Category: "c", Risk: rules.Safe,
+		EachChild: true, MinAgeDays: 30, Paths: []rules.PathSpec{{Path: "~/kids"}}}}
+	for _, arg := range []string{"kids", "c", "kids/old"} {
+		out, _, err := run(t, deps, "inspect", arg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "kids/old") || !strings.Contains(out, "kids: newer than 30 days") {
+			t.Errorf("inspect %s: want the kept item and the skip reason:\n%s", arg, out)
 		}
 	}
 }

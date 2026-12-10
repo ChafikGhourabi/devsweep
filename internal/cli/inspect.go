@@ -23,7 +23,10 @@ func newInspectCmd(out io.Writer, deps Deps) *cobra.Command {
 				return err
 			}
 			warnSkipped(cmd.ErrOrStderr(), st.Warnings)
-			rep := audit.Run(cmd.Context(), st.Rules, st.Env)
+			rep, err := audit.Run(cmd.Context(), st.Rules, st.Env)
+			if err != nil {
+				return err
+			}
 			x := args[0]
 			var matched []audit.Item
 			for _, it := range rep.Items {
@@ -50,6 +53,24 @@ func newInspectCmd(out io.Writer, deps Deps) *cobra.Command {
 				}
 				printItem(out, it, sources[it.RuleID], st.Env.Home)
 			}
+			// Items do not hide what was dropped: show the skip reasons of
+			// every rule or provider involved, and of the category asked for.
+			involved := map[string]bool{x: true}
+			for _, it := range matched {
+				involved[it.RuleID] = true
+			}
+			var rel []audit.Skip
+			for _, sk := range rep.Skipped {
+				if involved[sk.RuleID] || sk.Category == x {
+					rel = append(rel, sk)
+				}
+			}
+			if len(rel) > 0 {
+				fmt.Fprintln(out)
+				for _, sk := range rel {
+					fmt.Fprintf(out, "%s: %s\n", sk.RuleID, sk.Reason)
+				}
+			}
 			return nil
 		},
 	}
@@ -60,10 +81,7 @@ func printItem(out io.Writer, it audit.Item, source, home string) {
 	if !it.NewestMod.IsZero() {
 		newest = it.NewestMod.Format("2006-01-02")
 	}
-	clean := "delete"
-	if len(it.Clean) > 0 {
-		clean = strings.Join(it.Clean, " ")
-	}
+	clean := cleanHow(it)
 	busy := "no"
 	if it.Busy {
 		busy = "yes: " + it.BusyReason

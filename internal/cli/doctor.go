@@ -38,10 +38,13 @@ func newDoctorCmd(out io.Writer, deps Deps) *cobra.Command {
 				state = "not found, created with defaults"
 			}
 			fmt.Fprintf(out, "config:  %s (%s)\n", tilde(cfgFile, st.Dirs.Home), state)
+			for _, w := range st.ConfigWarnings {
+				fmt.Fprintf(out, "  warning: %s\n", w)
+			}
 			fmt.Fprintf(out, "state:   %s\n", tilde(st.Dirs.State, st.Dirs.Home))
 			fmt.Fprintf(out, "rules:   %d builtin, %d user (%s)\n", st.Builtin, st.User, tilde(st.Cfg.EffectiveRulesDir(st.Dirs), st.Dirs.Home))
 			for _, w := range st.Warnings {
-				fmt.Fprintf(out, "  skipped %s: %s\n", w.File, w.Err)
+				fmt.Fprintf(out, "  warning: %s: %s\n", w.File, w.Err)
 			}
 			var runner execx.Runner = execx.OSRunner{}
 			if st.Env.Runner != nil {

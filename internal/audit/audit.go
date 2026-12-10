@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ChafikGhourabi/devsweep/internal/execx"
+	"github.com/ChafikGhourabi/devsweep/internal/paths"
 	"github.com/ChafikGhourabi/devsweep/internal/rules"
 	"github.com/ChafikGhourabi/devsweep/internal/size"
 )
@@ -31,6 +32,24 @@ type Env struct {
 	Now        time.Time
 	Ignore     []string
 	Providers  []Provider
+
+	warn func(reason string)
+}
+
+// Warn reports a provider-level drop (a path or entry it could not use); Run
+// records it as a skip on the calling provider. It must be called during
+// Collect (any goroutine, before Collect returns); later calls are ignored.
+// No-op outside Run.
+func (e Env) Warn(reason string) {
+	if e.warn != nil {
+		e.warn(reason)
+	}
+}
+
+// WithWarn returns a copy of e whose Warn calls f.
+func WithWarn(e Env, f func(reason string)) Env {
+	e.warn = f
+	return e
 }
 
 // Item is one reclaimable thing.
@@ -50,7 +69,8 @@ type Item struct {
 	Unreadable []string   `json:"unreadable"`
 }
 
-// Skip is a rule that produced no item, with the reason.
+// Skip is a reason a rule, provider or path was dropped; it may appear
+// alongside items.
 type Skip struct {
 	RuleID   string `json:"rule_id"`
 	Category string `json:"category"`
@@ -76,8 +96,9 @@ type target struct {
 }
 
 // Run audits rs. Sizes never double count: each path is owned by the most
-// specific target containing it, and hard links are counted once.
-func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
+// specific target containing it, and hard links are counted once. It returns
+// ctx.Err() and an empty report when ctx is cancelled.
+func Run(ctx context.Context, rs []rules.Rule, env Env) (Report, error) {
 	rep := Report{
 		Items:   []Item{},
 		Skipped: []Skip{},
@@ -104,6 +125,9 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 	}
 	providerIDs := map[string]bool{}
 	for _, p := range env.Providers {
+		if p == nil {
+			continue
+		}
 		providerIDs[p.Info().ID] = true
 	}
 	for _, r := range rs {
@@ -114,14 +138,19 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 			addSkip(r, "conflicts with provider "+r.ID)
 			continue
 		}
-		resolved := rules.Resolve(ctx, r, env.Runner, env.GOOS, env.Home, env.Getenv)
+		resolved, reasons := rules.Resolve(ctx, r, env.Runner, env.GOOS, env.Home, env.Getenv)
+		for _, reason := range reasons {
+			addSkip(r, reason)
+		}
 		if len(resolved) == 0 {
-			addSkip(r, "not found")
+			if len(reasons) == 0 {
+				addSkip(r, "not found")
+			}
 			continue
 		}
-		var ps []string
+		var ps []rules.Resolved
 		for _, p := range resolved {
-			if !ignored(p, env.Ignore) {
+			if !ignored(p.Path, env.Ignore) {
 				ps = append(ps, p)
 			}
 		}
@@ -131,17 +160,19 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 		}
 		resolvedRules = append(resolvedRules, r)
 		if !r.EachChild {
+			var plain []string
 			for _, p := range ps {
-				normalPaths[p] = true
+				normalPaths[p.Path] = true
+				plain = append(plain, p.Path)
 			}
-			targets = append(targets, target{rule: r, id: r.ID, name: r.Name, paths: ps})
+			targets = append(targets, target{rule: r, id: r.ID, name: r.Name, paths: plain})
 			continue
 		}
 		for _, p := range ps {
-			entries, err := os.ReadDir(p)
+			entries, err := os.ReadDir(p.Path)
 			if err != nil {
 				if !errors.Is(err, fs.ErrNotExist) {
-					addSkip(r, "not readable: "+p)
+					addSkip(r, "not readable: "+p.Path)
 				}
 				continue
 			}
@@ -149,20 +180,52 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 				if !e.IsDir() {
 					continue
 				}
-				cp := filepath.Join(p, e.Name())
+				cp := filepath.Join(p.Path, e.Name())
 				if ignored(cp, env.Ignore) {
 					continue
 				}
-				targets = append(targets, target{
-					rule: r, id: r.ID + "/" + e.Name(), name: r.Name + ": " + e.Name(),
-					paths: []string{cp}, child: true,
-				})
+				if err := paths.CheckTarget(cp, env.Home); err != nil {
+					addSkip(r, "unsafe path: "+cp+" ("+err.Error()+")")
+					continue
+				}
+				id, name := r.ID+"/"+e.Name(), r.Name+": "+e.Name()
+				if len(r.Paths) > 1 {
+					id, name = r.ID+"/"+p.Key+"/"+e.Name(), r.Name+": "+p.Key+" "+e.Name()
+				}
+				targets = append(targets, target{rule: r, id: id, name: name, paths: []string{cp}, child: true})
 			}
 		}
 	}
 	provTargets, reported, provRules := collectProviders(ctx, env, addSkip)
+	if err := ctx.Err(); err != nil {
+		return Report{}, err
+	}
 	targets = append(targets, provTargets...)
 	resolvedRules = append(resolvedRules, provRules...)
+
+	// Decide min_age first: a child that is too new must not claim paths,
+	// exclusions or inodes, so totals do not depend on target order.
+	cloud := paths.CloudDirs(env.Home)
+	aged := targets[:0]
+	for _, t := range targets {
+		if t.child && t.rule.MinAgeDays > 0 {
+			threshold := now.AddDate(0, 0, -t.rule.MinAgeDays)
+			newest, err := size.Newest(ctx, t.paths[0], cloud, threshold)
+			if cerr := ctx.Err(); cerr != nil {
+				return Report{}, cerr
+			}
+			if newest.After(threshold) {
+				addSkip(t.rule, fmt.Sprintf("newer than %d days", t.rule.MinAgeDays))
+				continue
+			}
+			if errors.Is(err, size.ErrIncomplete) {
+				addSkip(t.rule, "could not check age: "+t.paths[0])
+				continue
+			}
+		}
+		aged = append(aged, t)
+	}
+	targets = aged
 
 	// Drop each_child children that another target owns outright.
 	kept := targets[:0]
@@ -174,10 +237,30 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 	}
 	targets = kept
 
-	skip := []string{
-		filepath.Join(env.Home, "Library", "CloudStorage"),
-		filepath.Join(env.Home, "Library", "Mobile Documents"),
+	// Backstop: an ID is used once. The first target or reported item keeps it.
+	usedIDs := map[string]bool{}
+	uniq := targets[:0]
+	for _, t := range targets {
+		if usedIDs[t.id] {
+			addSkip(t.rule, "duplicate id "+t.id)
+			continue
+		}
+		usedIDs[t.id] = true
+		uniq = append(uniq, t)
 	}
+	targets = uniq
+	keptReported := reported[:0]
+	for _, it := range reported {
+		if usedIDs[it.ID] {
+			addSkip(rules.Rule{ID: it.RuleID, Category: it.Category}, "duplicate id "+it.ID)
+			continue
+		}
+		usedIDs[it.ID] = true
+		keptReported = append(keptReported, it)
+	}
+	reported = keptReported
+
+	skip := cloud
 	seen := size.NewInodeSet()
 	measuredBy := map[string]string{}
 	var items []Item
@@ -213,7 +296,10 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 					}
 				}
 			}
-			res, err := size.Measure(p, size.Options{Exclude: excl, Skip: skip, Seen: seen})
+			res, err := size.Measure(ctx, p, size.Options{Exclude: excl, Skip: skip, Seen: seen})
+			if cerr := ctx.Err(); cerr != nil {
+				return Report{}, cerr
+			}
 			if err != nil {
 				it.Unreadable = append(it.Unreadable, p)
 				continue
@@ -224,11 +310,6 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 				it.NewestMod = res.NewestMod
 			}
 			it.Unreadable = append(it.Unreadable, res.Unreadable...)
-		}
-		if t.child && t.rule.MinAgeDays > 0 &&
-			it.NewestMod.After(now.AddDate(0, 0, -t.rule.MinAgeDays)) {
-			addSkip(t.rule, fmt.Sprintf("newer than %d days", t.rule.MinAgeDays))
-			continue
 		}
 		if files == 0 && len(it.Unreadable) == 0 {
 			if owner != "" && owner != t.rule.ID {
@@ -265,6 +346,10 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return Report{}, err
+	}
+
 	sort.SliceStable(items, func(a, b int) bool {
 		if items[a].Category != items[b].Category {
 			return items[a].Category < items[b].Category
@@ -280,7 +365,7 @@ func Run(ctx context.Context, rs []rules.Rule, env Env) Report {
 	if items != nil {
 		rep.Items = items
 	}
-	return rep
+	return rep, nil
 }
 
 func strictDescendant(p, parent string) bool {

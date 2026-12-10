@@ -81,13 +81,16 @@ func TestBuiltinFakeHome(t *testing.T) {
 	}
 	runner := &execx.FakeRunner{Missing: missing}
 
-	rep := audit.Run(context.Background(), rs, audit.Env{
+	rep, err := audit.Run(context.Background(), rs, audit.Env{
 		Home:   home,
 		GOOS:   "darwin",
 		Getenv: func(string) string { return "" },
 		Runner: runner,
 		Now:    now,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	var got []string
 	for _, it := range rep.Items {
@@ -97,5 +100,21 @@ func TestBuiltinFakeHome(t *testing.T) {
 	want := []string{"claude-mem", "claude-projects/old-proj", "gradle-caches", "unknown-cache/codacy", "uv-cache"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("items = %v, want %v", got, want)
+	}
+}
+
+func TestBuiltinCleanCommands(t *testing.T) {
+	rs, err := rules.LoadBuiltin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed := []string{"uv", "pip3", "npm", "pnpm", "yarn", "bun", "brew", "go", "pod", "conda"}
+	for _, r := range rs {
+		if len(r.Clean.Command) == 0 {
+			continue
+		}
+		if !slices.Contains(allowed, r.Clean.Command[0]) {
+			t.Errorf("rule %q: clean command %q is not on the allowlist", r.ID, r.Clean.Command[0])
+		}
 	}
 }

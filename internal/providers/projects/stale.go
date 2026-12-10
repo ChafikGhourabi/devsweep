@@ -3,6 +3,7 @@ package projects
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -12,7 +13,9 @@ import (
 	"time"
 
 	"github.com/ChafikGhourabi/devsweep/internal/audit"
+	"github.com/ChafikGhourabi/devsweep/internal/paths"
 	"github.com/ChafikGhourabi/devsweep/internal/rules"
+	"github.com/ChafikGhourabi/devsweep/internal/size"
 )
 
 const maxDepth = 5
@@ -80,14 +83,6 @@ func resolveSymlinks(p string) string {
 	return filepath.Clean(p)
 }
 
-// cloudDirs are the cloud-storage folders under home, symlinks resolved.
-func cloudDirs(home string) []string {
-	return []string{
-		resolveSymlinks(filepath.Join(home, "Library", "CloudStorage")),
-		resolveSymlinks(filepath.Join(home, "Library", "Mobile Documents")),
-	}
-}
-
 // resolveRoots returns the resolved home and the existing, de-duplicated,
 // symlink-resolved roots (outermost kept). A root that cannot be resolved is
 // dropped, and the cloud check runs on the resolved path, so a symlink into
@@ -100,7 +95,7 @@ func (s stale) resolveRoots(home string) (string, []string) {
 			cands = append(cands, filepath.Join(home, d))
 		}
 	}
-	cloud := cloudDirs(home)
+	cloud := paths.CloudDirs(home)
 	var existing []string
 	for _, r := range cands {
 		r, err := filepath.EvalSymlinks(r)
@@ -135,17 +130,24 @@ type project struct {
 }
 
 type walker struct {
+	ctx       context.Context
+	env       audit.Env
 	home      string
+	rootDev   uint64
+	devOK     bool
 	skipPaths []string
 	found     map[string]project
 }
 
 func (w *walker) walk(dir string, depth int) {
-	if depth > maxDepth {
+	if depth > maxDepth || w.ctx.Err() != nil {
 		return
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			w.env.Warn("not readable: " + dir)
+		}
 		return
 	}
 	isProject := false
@@ -157,7 +159,7 @@ func (w *walker) walk(dir string, depth int) {
 			if strings.HasSuffix(n, ".xcodeproj") {
 				isProject = true
 			}
-		} else if markerFiles[n] {
+		} else if e.Type().IsRegular() && markerFiles[n] {
 			isProject = true
 		}
 	}
@@ -177,6 +179,9 @@ func (w *walker) walk(dir string, depth int) {
 			continue
 		}
 		child := filepath.Join(dir, e.Name())
+		if w.otherDevice(child) {
+			continue
+		}
 		skip := false
 		for _, sp := range w.skipPaths {
 			if under(child, sp) {
@@ -190,54 +195,137 @@ func (w *walker) walk(dir string, depth int) {
 	}
 }
 
-// lastActivity returns the project's last activity time, or reports that it
-// is newer than threshold (fresh) without finishing a full scan.
-func lastActivity(ctx context.Context, env audit.Env, useGit bool, dir string, threshold time.Time) (last time.Time, fresh bool) {
-	if !useGit {
-		return walkNewest(dir, threshold)
+// otherDevice reports whether p lives on a different filesystem than the
+// walk root. Unknown devices are treated as the same.
+func (w *walker) otherDevice(p string) bool {
+	if !w.devOK {
+		return false
 	}
-	if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
-		out, err := env.Runner.Run(ctx, "git", "-C", dir, "log", "-1", "--format=%ct")
-		if err == nil {
-			if sec, perr := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); perr == nil {
-				t := time.Unix(sec, 0)
-				return t, t.After(threshold)
-			}
-		}
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return false
 	}
-	return walkNewest(dir, threshold)
+	dev, ok := size.Device(fi)
+	return ok && dev != w.rootDev
 }
 
-// walkNewest finds the newest regular-file mtime under dir, stopping early
-// once something newer than threshold is seen.
-func walkNewest(dir string, threshold time.Time) (newest time.Time, fresh bool) {
-	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			if p != dir && skipName(d.Name()) {
-				return filepath.SkipDir
+func (w *walker) setRoot(root string) {
+	w.devOK = false
+	if fi, err := os.Lstat(root); err == nil {
+		w.rootDev, w.devOK = size.Device(fi)
+	}
+}
+
+// lastActivity returns the newest of the project's last commit time, the
+// mtimes of .git/index and .git/HEAD, and the newest file mtime outside build
+// folders. It stops as soon as one signal is newer than threshold (fresh).
+// ok is false when part of the project could not be read, so the activity is
+// undecidable; the unreadable path is reported through env.Warn.
+func lastActivity(ctx context.Context, env audit.Env, useGit bool, dir string, threshold time.Time) (last time.Time, fresh, ok bool) {
+	gitDir := filepath.Join(dir, ".git")
+	if useGit {
+		if _, err := os.Lstat(gitDir); err == nil {
+			out, err := env.Runner.Run(ctx, "git", "-C", dir, "log", "-1", "--format=%ct")
+			if err == nil {
+				if sec, perr := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); perr == nil {
+					last = time.Unix(sec, 0)
+					if last.After(threshold) {
+						return last, true, true
+					}
+				}
 			}
-			return nil
 		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return nil
-		}
-		if m := info.ModTime(); m.After(newest) {
-			newest = m
-			if newest.After(threshold) {
-				fresh = true
-				return filepath.SkipAll
+	}
+	for _, f := range []string{"index", "HEAD"} {
+		if st, err := os.Stat(filepath.Join(gitDir, f)); err == nil && st.ModTime().After(last) {
+			last = st.ModTime()
+			if last.After(threshold) {
+				return last, true, true
 			}
 		}
-		return nil
-	})
-	return newest, fresh
+	}
+	newest, fresh, bad, err := walkNewest(ctx, dir, threshold)
+	if err != nil {
+		return last, false, false // cancelled: Collect returns ctx.Err()
+	}
+	if newest.After(last) {
+		last = newest
+	}
+	if fresh {
+		return last, true, true
+	}
+	if bad != "" {
+		env.Warn("not readable: " + bad)
+		return last, false, false
+	}
+	return last, false, true
+}
+
+// walkNewest finds the newest regular-file mtime under dir, skipping build
+// and hidden folders by name at any depth and never crossing filesystems or
+// following symlinks. It stops early once something newer than threshold is
+// seen. unreadable is the first path that could not be read (the result may
+// then be too old).
+func walkNewest(ctx context.Context, dir string, threshold time.Time) (newest time.Time, fresh bool, unreadable string, err error) {
+	var rootDev uint64
+	devOK := false
+	if fi, err := os.Lstat(dir); err == nil {
+		rootDev, devOK = size.Device(fi)
+	}
+	bad := func(p string) {
+		if unreadable == "" {
+			unreadable = p
+		}
+	}
+	var walk func(d string) bool
+	walk = func(d string) bool {
+		if err = ctx.Err(); err != nil {
+			return true
+		}
+		entries, rerr := os.ReadDir(d)
+		if rerr != nil {
+			bad(d)
+		}
+		for _, e := range entries {
+			p := filepath.Join(d, e.Name())
+			switch {
+			case e.Type().IsDir():
+				if skipName(e.Name()) {
+					continue
+				}
+				if devOK {
+					if fi, err := os.Lstat(p); err == nil {
+						if dev, ok := size.Device(fi); ok && dev != rootDev {
+							continue
+						}
+					}
+				}
+				if walk(p) {
+					return true
+				}
+			case e.Type().IsRegular():
+				info, err := e.Info()
+				if err != nil {
+					if !errors.Is(err, fs.ErrNotExist) {
+						bad(p)
+					}
+					continue
+				}
+				if m := info.ModTime(); m.After(newest) {
+					newest = m
+					if newest.After(threshold) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	fresh = walk(dir)
+	if err != nil {
+		return newest, false, unreadable, err
+	}
+	return newest, fresh, unreadable, nil
 }
 
 func (s stale) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, error) {
@@ -250,24 +338,40 @@ func (s stale) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, e
 		now = time.Now()
 	}
 	threshold := now.Add(-time.Duration(s.days) * 24 * time.Hour)
-	w := &walker{home: home, found: map[string]project{}, skipPaths: cloudDirs(home)}
+	w := &walker{ctx: ctx, env: env, home: home, found: map[string]project{}, skipPaths: paths.CloudDirs(home)}
 	// Checked once per Collect: on macOS the git shim pops an install dialog
 	// when the Command Line Tools are missing.
 	useGit := audit.DevToolsAvailable(ctx, env)
 	for _, r := range roots {
+		w.setRoot(r)
 		w.walk(r, 0)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 	}
+	// Sorted, so "not readable" warnings come out in a stable order.
+	keys := make([]string, 0, len(w.found))
+	for k := range w.found {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
 	var out []audit.Candidate
-	for _, p := range w.found {
+	for _, k := range keys {
+		p := w.found[k]
 		if len(p.artifacts) == 0 {
 			continue
 		}
-		last, fresh := lastActivity(ctx, env, useGit, p.path, threshold)
-		if fresh || last.IsZero() || !last.Before(threshold) {
+		last, fresh, ok := lastActivity(ctx, env, useGit, p.path, threshold)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !ok || fresh || last.IsZero() || !last.Before(threshold) {
 			continue
 		}
 		display := p.path
-		suffix := strings.TrimLeft(filepath.ToSlash(p.path), "/")
+		// Outside home the suffix keeps an "abs/" prefix so it can never
+		// collide with a project of the same shape under home.
+		suffix := "abs/" + strings.TrimLeft(filepath.ToSlash(p.path), "/")
 		if rel, err := filepath.Rel(home, p.path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			suffix = filepath.ToSlash(rel)
 			display = "~/" + suffix
@@ -288,6 +392,6 @@ func (s stale) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, e
 			Notes:  "Untouched for " + strconv.Itoa(int(now.Sub(last).Hours()/24)) + " days; reinstall or rebuild to restore",
 		})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Suffix < out[j].Suffix })
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Suffix < out[j].Suffix })
 	return out, nil
 }

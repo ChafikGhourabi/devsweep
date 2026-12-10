@@ -27,7 +27,10 @@ func newAuditCmd(out io.Writer, deps Deps) *cobra.Command {
 				return err
 			}
 			warnSkipped(cmd.ErrOrStderr(), st.Warnings)
-			rep := audit.Run(cmd.Context(), st.Rules, st.Env)
+			rep, err := audit.Run(cmd.Context(), st.Rules, st.Env)
+			if err != nil {
+				return err
+			}
 			if category != "" {
 				rep = filterCategory(rep, category)
 			}
@@ -65,11 +68,22 @@ func filterCategory(rep audit.Report, cat string) audit.Report {
 }
 
 func how(it audit.Item) string {
-	switch {
-	case it.Busy:
+	if it.Busy {
 		return "in use: " + it.BusyReason
+	}
+	return cleanHow(it)
+}
+
+// cleanHow says how an item is cleaned: its clean command, a move or export
+// to trash for backup items, otherwise a plain delete.
+func cleanHow(it audit.Item) string {
+	switch {
 	case len(it.Clean) > 0:
 		return strings.Join(it.Clean, " ")
+	case it.Risk == rules.Backup && len(it.Paths) > 0:
+		return "move to trash"
+	case it.Risk == rules.Backup:
+		return "export to trash"
 	}
 	return "delete"
 }

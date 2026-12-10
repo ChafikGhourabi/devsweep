@@ -24,7 +24,9 @@
   each_child: true
   paths:
     - path: "~/Library/Developer/Xcode/iOS DeviceSupport"
+      key: ios
     - path: "~/Library/Developer/Xcode/watchOS DeviceSupport"
+      key: watchos
   notes: Re-created when that device connects
 
 - id: coresimulator-caches

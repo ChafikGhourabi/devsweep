@@ -2,7 +2,9 @@
 package size
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -74,6 +76,7 @@ type item struct {
 type walker struct {
 	rootDev uint64
 	skip    map[string]struct{}
+	skipFi  []fs.FileInfo // identity of Options.Skip entries that exist
 	seen    *InodeSet
 
 	mu      sync.Mutex
@@ -86,8 +89,9 @@ type walker struct {
 
 // Measure returns the allocated size of root (st_blocks*512), counting each
 // inode once, never following symlinks and never crossing filesystems. It
-// errors only if root itself cannot be stat'ed.
-func Measure(root string, opt Options) (Result, error) {
+// errors if root itself cannot be stat'ed, or with ctx.Err() when ctx is
+// done by the time the walk ends.
+func Measure(ctx context.Context, root string, opt Options) (Result, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		return Result{}, err
@@ -115,6 +119,7 @@ func Measure(root string, opt Options) (Result, error) {
 	for _, p := range opt.Skip {
 		w.skip[filepath.Clean(p)] = struct{}{}
 	}
+	w.skipFi = statSkips(opt.Skip)
 	_, w.rootDev, _, _, _ = statInfo(fi)
 	if w.bd > 0 {
 		w.res.Dirs = map[string]int64{}
@@ -139,10 +144,13 @@ func Measure(root string, opt Options) (Result, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			w.worker()
+			w.worker(ctx)
 		}()
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 	return w.res, nil
 }
 
@@ -171,7 +179,7 @@ func (w *walker) merge(t *total) {
 // admit decides whether directory dir should be entered, adding its own
 // blocks to t when it is.
 func (w *walker) admit(t *total, dir string, fi fs.FileInfo) bool {
-	if _, skipped := w.skip[dir]; skipped {
+	if _, skipped := w.skip[dir]; skipped || sameAsAny(fi, w.skipFi) {
 		return false
 	}
 	bytes, dev, _, _, ok := statInfo(fi)
@@ -198,7 +206,7 @@ func (w *walker) account(t *total, fi fs.FileInfo) int64 {
 	return bytes
 }
 
-func (w *walker) worker() {
+func (w *walker) worker(ctx context.Context) {
 	for {
 		w.mu.Lock()
 		for len(w.stack) == 0 && w.pending > 0 {
@@ -213,7 +221,9 @@ func (w *walker) worker() {
 		w.mu.Unlock()
 
 		var t total
-		w.scan(&t, it)
+		if ctx.Err() == nil {
+			w.scan(&t, it)
+		}
 
 		w.mu.Lock()
 		w.res.Bytes += t.bytes
@@ -290,4 +300,114 @@ func (w *walker) scan(t *total, it item) {
 	if bad {
 		t.unreadable = append(t.unreadable, dir)
 	}
+}
+
+// ErrIncomplete is wrapped by Newest when some directory or entry under the
+// root could not be read, so the returned time may be too old.
+var ErrIncomplete = errors.New("could not read everything")
+
+// Newest returns the newest regular-file mtime under root, never following
+// symlinks, never crossing filesystems and never entering skip. It returns
+// as soon as it sees an mtime after `after`; a zero `after` disables that
+// early exit and scans fully. When something under root cannot be read it
+// finishes the walk and returns the newest time seen with an error wrapping
+// ErrIncomplete (unless the early exit fired first). A cancelled ctx returns
+// ctx.Err().
+func Newest(ctx context.Context, root string, skip []string, after time.Time) (time.Time, error) {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return time.Time{}, err
+	}
+	fi, err := os.Lstat(abs)
+	if err != nil {
+		return time.Time{}, err
+	}
+	skipSet := make(map[string]struct{}, len(skip))
+	for _, p := range skip {
+		skipSet[filepath.Clean(p)] = struct{}{}
+	}
+	skipFi := statSkips(skip)
+	_, rootDev, _, _, _ := statInfo(fi)
+	var newest time.Time
+	incomplete := false
+	var walk func(dir string) (bool, error)
+	walk = func(dir string) (bool, error) {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			incomplete = true // keep the entries we did get
+		}
+		for _, e := range entries {
+			p := filepath.Join(dir, e.Name())
+			efi, lerr := os.Lstat(p)
+			if lerr != nil {
+				if !errors.Is(lerr, os.ErrNotExist) {
+					incomplete = true
+				}
+				continue
+			}
+			if efi.IsDir() {
+				if _, skipped := skipSet[p]; skipped || sameAsAny(efi, skipFi) {
+					continue
+				}
+				if _, dev, _, _, ok := statInfo(efi); ok && dev != rootDev {
+					continue
+				}
+				done, err := walk(p)
+				if err != nil || done {
+					return done, err
+				}
+				continue
+			}
+			if efi.Mode().IsRegular() {
+				if m := efi.ModTime(); m.After(newest) {
+					newest = m
+					if !after.IsZero() && m.After(after) {
+						return true, nil
+					}
+				}
+			}
+		}
+		return false, nil
+	}
+	if !fi.IsDir() {
+		if fi.Mode().IsRegular() {
+			return fi.ModTime(), nil
+		}
+		return time.Time{}, nil
+	}
+	if _, skipped := skipSet[abs]; skipped || sameAsAny(fi, skipFi) {
+		return time.Time{}, nil
+	}
+	done, err := walk(abs)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if incomplete && !done {
+		return newest, fmt.Errorf("%s: %w", abs, ErrIncomplete)
+	}
+	return newest, nil
+}
+
+// statSkips stats the skip entries that exist, so a directory can be skipped
+// by file identity (another spelling of the same directory) as well as by name.
+func statSkips(skip []string) []fs.FileInfo {
+	var out []fs.FileInfo
+	for _, p := range skip {
+		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+			out = append(out, fi)
+		}
+	}
+	return out
+}
+
+func sameAsAny(fi fs.FileInfo, set []fs.FileInfo) bool {
+	for _, o := range set {
+		if os.SameFile(fi, o) {
+			return true
+		}
+	}
+	return false
 }

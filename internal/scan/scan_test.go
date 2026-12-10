@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/ChafikGhourabi/devsweep/internal/execx"
+	"github.com/ChafikGhourabi/devsweep/internal/paths"
 )
 
 const mib = 1 << 20
@@ -73,7 +74,7 @@ func TestScanSkipsCloud(t *testing.T) {
 	home := t.TempDir()
 	write(t, filepath.Join(home, "Library", "CloudStorage", "big", "f"), 2*mib)
 	write(t, filepath.Join(home, "Library", "other", "f"), 1*mib)
-	r := run(t, Options{Root: home, Depth: 4, Limit: 10, Skip: DefaultSkip(home)})
+	r := run(t, Options{Root: home, Depth: 4, Limit: 10, Skip: paths.CloudDirs(home)})
 	for _, e := range r.Top {
 		if e.Path == filepath.Join(home, "Library", "CloudStorage") ||
 			e.Path == filepath.Join(home, "Library", "CloudStorage", "big") {

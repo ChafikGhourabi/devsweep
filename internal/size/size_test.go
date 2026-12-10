@@ -1,10 +1,12 @@
 package size
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func writeFile(t *testing.T, path string, n int) {
@@ -20,7 +22,7 @@ func writeFile(t *testing.T, path string, n int) {
 func TestMeasureCountsAllocated(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "a.bin"), 1<<20)
-	res, err := Measure(root, Options{})
+	res, err := Measure(context.Background(), root, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +37,7 @@ func TestMeasureCountsAllocated(t *testing.T) {
 func TestMeasureHardLinks(t *testing.T) {
 	single := t.TempDir()
 	writeFile(t, filepath.Join(single, "a.bin"), 1<<20)
-	want, err := Measure(single, Options{})
+	want, err := Measure(context.Background(), single, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +47,7 @@ func TestMeasureHardLinks(t *testing.T) {
 	if err := os.Link(filepath.Join(root, "a.bin"), filepath.Join(root, "b.bin")); err != nil {
 		t.Fatal(err)
 	}
-	got, err := Measure(root, Options{})
+	got, err := Measure(context.Background(), root, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +70,7 @@ func TestMeasureSymlinks(t *testing.T) {
 	if err := os.Symlink(filepath.Join(outside, "big.bin"), filepath.Join(sub, "link")); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Measure(root, Options{})
+	res, err := Measure(context.Background(), root, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +90,7 @@ func TestMeasureUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
-	res, err := Measure(root, Options{})
+	res, err := Measure(context.Background(), root, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +108,7 @@ func TestMeasureUnreadable(t *testing.T) {
 func TestMeasureExclude(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "owned", "big.bin"), 1<<20)
-	res, err := Measure(root, Options{Exclude: []string{filepath.Join(root, "owned")}})
+	res, err := Measure(context.Background(), root, Options{Exclude: []string{filepath.Join(root, "owned")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +120,7 @@ func TestMeasureExclude(t *testing.T) {
 func TestMeasureExcludeIsExactPath(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "bc", "big.bin"), 1<<20)
-	res, err := Measure(root, Options{Exclude: []string{filepath.Join(root, "b")}})
+	res, err := Measure(context.Background(), root, Options{Exclude: []string{filepath.Join(root, "b")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +132,7 @@ func TestMeasureExcludeIsExactPath(t *testing.T) {
 func TestMeasureSkip(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "cloud", "big.bin"), 1<<20)
-	res, err := Measure(root, Options{Skip: []string{filepath.Join(root, "cloud")}})
+	res, err := Measure(context.Background(), root, Options{Skip: []string{filepath.Join(root, "cloud")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,11 +148,11 @@ func TestMeasureSharedSeen(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen := NewInodeSet()
-	first, err := Measure(a, Options{Seen: seen})
+	first, err := Measure(context.Background(), a, Options{Seen: seen})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := Measure(b, Options{Seen: seen})
+	second, err := Measure(context.Background(), b, Options{Seen: seen})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +168,7 @@ func TestMeasureRegularFileRoot(t *testing.T) {
 	dir := t.TempDir()
 	f := filepath.Join(dir, "f.bin")
 	writeFile(t, f, 1<<20)
-	res, err := Measure(f, Options{})
+	res, err := Measure(context.Background(), f, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +178,7 @@ func TestMeasureRegularFileRoot(t *testing.T) {
 }
 
 func TestMeasureMissing(t *testing.T) {
-	_, err := Measure(filepath.Join(t.TempDir(), "nope"), Options{})
+	_, err := Measure(context.Background(), filepath.Join(t.TempDir(), "nope"), Options{})
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("got %v", err)
 	}
@@ -189,11 +191,11 @@ func TestMeasureWorkersOne(t *testing.T) {
 			writeFile(t, filepath.Join(root, "d"+string(rune('a'+i)), "e"+string(rune('a'+j)), "f.bin"), 4096)
 		}
 	}
-	want, err := Measure(root, Options{})
+	want, err := Measure(context.Background(), root, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := Measure(root, Options{Workers: 1})
+	got, err := Measure(context.Background(), root, Options{Workers: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +240,7 @@ func TestMeasureWideDeepExact(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, w := range []int{0, 1, 3} {
-		res, err := Measure(root, Options{Workers: w})
+		res, err := Measure(context.Background(), root, Options{Workers: w})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -259,7 +261,7 @@ func TestMeasureNoExecDirUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(d, 0o755) })
-	res, err := Measure(root, Options{})
+	res, err := Measure(context.Background(), root, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,13 +282,13 @@ func TestMeasureBreakdown(t *testing.T) {
 	writeFile(t, filepath.Join(root, "big.bin"), 1<<20)
 
 	whole := func(p string) int64 {
-		r, err := Measure(p, Options{})
+		r, err := Measure(context.Background(), p, Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return r.Bytes
 	}
-	res, err := Measure(root, Options{Breakdown: 2})
+	res, err := Measure(context.Background(), root, Options{Breakdown: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,8 +313,119 @@ func TestMeasureBreakdown(t *testing.T) {
 	if sum != res.Bytes-own {
 		t.Errorf("depth-1 sum %d != Bytes %d - root own %d", sum, res.Bytes, own)
 	}
-	off, _ := Measure(root, Options{})
+	off, _ := Measure(context.Background(), root, Options{})
 	if off.Dirs != nil {
 		t.Error("Dirs set with Breakdown 0")
+	}
+}
+
+func TestMeasureCancelled(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a", "f"), 1<<16)
+	writeFile(t, filepath.Join(root, "g"), 1<<16)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Measure(ctx, root, Options{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+func TestNewest(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now()
+	oldT, newT := now.AddDate(0, 0, -10), now.AddDate(0, 0, -1)
+	writeFile(t, filepath.Join(root, "old"), 4096)
+	writeFile(t, filepath.Join(root, "sub", "new"), 4096)
+	if err := os.Chtimes(filepath.Join(root, "old"), oldT, oldT); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(root, "sub", "new"), newT, newT); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Newest(context.Background(), root, nil, time.Time{})
+	if err != nil || !got.Equal(newT) {
+		t.Fatalf("got %v err %v want %v", got, err, newT)
+	}
+	got, err = Newest(context.Background(), root, nil, now.AddDate(0, 0, -5))
+	if err != nil || !got.After(now.AddDate(0, 0, -5)) {
+		t.Fatalf("early exit: got %v err %v", got, err)
+	}
+	got, err = Newest(context.Background(), root, []string{filepath.Join(root, "sub")}, time.Time{})
+	if err != nil || !got.Equal(oldT) {
+		t.Fatalf("skip: got %v err %v", got, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Newest(ctx, root, nil, time.Time{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel: %v", err)
+	}
+}
+
+func TestNewestIncomplete(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores permissions")
+	}
+	root := t.TempDir()
+	oldT := time.Now().AddDate(0, 0, -10)
+	writeFile(t, filepath.Join(root, "old"), 4096)
+	if err := os.Chtimes(filepath.Join(root, "old"), oldT, oldT); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(root, "locked")
+	if err := os.MkdirAll(bad, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(bad, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(bad, 0o755) })
+	got, err := Newest(context.Background(), root, nil, time.Time{})
+	if !errors.Is(err, ErrIncomplete) {
+		t.Fatalf("err %v", err)
+	}
+	if !got.Equal(oldT) {
+		t.Fatalf("got %v want %v", got, oldT)
+	}
+}
+
+func TestDevice(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dev, ok := Device(fi); !ok || dev == 0 {
+		t.Fatalf("dev=%d ok=%v", dev, ok)
+	}
+}
+
+func TestMeasureSkipBySameFile(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	writeFile(t, filepath.Join(real, "keep", "k"), 1<<20)
+	writeFile(t, filepath.Join(real, "cloud", "c"), 1<<20)
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	// The skip entry spells the directory through a symlink.
+	res, err := Measure(context.Background(), real, Options{Skip: []string{filepath.Join(link, "cloud")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Files != 1 {
+		t.Fatalf("files = %d, want 1 (cloud skipped by identity)", res.Files)
+	}
+	// Newest honours the same identity skip: the skipped dir is the only recent one.
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(filepath.Join(real, "keep", "k"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	newest, err := Newest(context.Background(), real, []string{filepath.Join(link, "cloud")}, time.Time{})
+	if err != nil || newest.After(old.Add(time.Second)) {
+		t.Fatalf("newest = %v, %v", newest, err)
 	}
 }

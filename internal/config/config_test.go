@@ -54,3 +54,81 @@ func TestLoadReadsExisting(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 }
+
+func writeCfg(t *testing.T, content string) paths.Dirs {
+	t.Helper()
+	d := dirs(t)
+	if err := os.MkdirAll(d.Config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d.Config, "config.yaml"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestLoadRejectsUnknownKey(t *testing.T) {
+	for name, content := range map[string]string{
+		"plain":           "ignored: [x]\n",
+		"mergeseqanchor":  "<<: [&b {ignored: [x]}]\n",
+		"mergeanchorused": "<<: &b {ignored: [x]}\nstale_days: 5\n",
+		"mergeonly":       "<<: {ignored: [x]}\n",
+	} {
+		_, err := Load(writeCfg(t, content))
+		if err == nil || !strings.Contains(err.Error(), "field ignored not found") {
+			t.Fatalf("%s: err = %v", name, err)
+		}
+	}
+}
+
+func TestLoadRejectsSecondDocument(t *testing.T) {
+	_, err := Load(writeCfg(t, "stale_days: 5\n---\nignored: [x]\n"))
+	if err == nil || !strings.HasSuffix(err.Error(), "only one YAML document is allowed") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestLoadRejectsNegative(t *testing.T) {
+	for _, key := range []string{"stale_days: -1", "trash_retention_days: -5"} {
+		_, err := Load(writeCfg(t, key+"\n"))
+		want := strings.Split(key, ":")[0] + " must not be negative"
+		if err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Fatalf("%s: err = %v", key, err)
+		}
+	}
+}
+
+func TestLoadEmptyFile(t *testing.T) {
+	for _, content := range []string{"", "# comment\n"} {
+		c, err := Load(writeCfg(t, content))
+		if err != nil {
+			t.Fatalf("%q: %v", content, err)
+		}
+		if c.TrashRetentionDays != 30 || c.StaleDays != 90 {
+			t.Fatalf("%q: %+v", content, c)
+		}
+	}
+}
+
+func TestLoadAliasToKnownKey(t *testing.T) {
+	c, err := Load(writeCfg(t, "ignore: &a [x]\nproject_roots: *a\n"))
+	if err != nil || len(c.ProjectRoots) != 1 {
+		t.Fatalf("%+v %v", c, err)
+	}
+}
+
+func TestLoadAllowsTrailingSeparator(t *testing.T) {
+	for _, content := range []string{"stale_days: 5\n---\n", "stale_days: 5\n---\n# c\n"} {
+		c, err := Load(writeCfg(t, content))
+		if err != nil || c.StaleDays != 5 {
+			t.Fatalf("%q: %+v %v", content, c, err)
+		}
+	}
+}
+
+func TestLoadRejectsSecondDocumentAfterEmpty(t *testing.T) {
+	_, err := Load(writeCfg(t, "stale_days: 5\n---\n---\nignored: [x]\n"))
+	if err == nil || !strings.HasSuffix(err.Error(), "only one YAML document is allowed") {
+		t.Fatalf("err = %v", err)
+	}
+}

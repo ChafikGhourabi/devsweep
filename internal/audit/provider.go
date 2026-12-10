@@ -3,11 +3,12 @@ package audit
 import (
 	"context"
 	"errors"
-	"path/filepath"
+	"fmt"
 	"slices"
-	"strings"
+	"sync"
 	"time"
 
+	"github.com/ChafikGhourabi/devsweep/internal/paths"
 	"github.com/ChafikGhourabi/devsweep/internal/rules"
 )
 
@@ -60,42 +61,45 @@ func skipReason(err error) string {
 	return "error: " + err.Error()
 }
 
-// safeProviderPath rejects paths a provider must never ask us to measure (and
-// that a future clean must never touch): empty, relative, the filesystem root,
-// the home directory, or any ancestor of home.
-func safeProviderPath(path, home string) bool {
-	if path == "" || !filepath.IsAbs(path) {
-		return false
-	}
-	path = filepath.Clean(path)
-	if path == string(filepath.Separator) {
-		return false
-	}
-	if home = filepath.Clean(home); home != "." {
-		if path == home || strings.HasPrefix(home, path+string(filepath.Separator)) {
-			return false
-		}
-	}
-	return true
-}
-
 // collectProviders runs every applicable provider in order. It returns the
 // path targets to measure, the already-sized reported items, and a synthetic
 // rule per provider that collected without error (for the "empty" check).
 func collectProviders(ctx context.Context, env Env, addSkip func(rules.Rule, string)) (ts []target, reported []Item, rs []rules.Rule) {
 	for _, p := range env.Providers {
+		if p == nil {
+			continue
+		}
 		info := p.Info()
 		if !info.AppliesTo(env.GOOS) {
 			continue
 		}
 		base := rules.Rule{ID: info.ID, Name: info.Name, Category: info.Category}
-		cands, err := p.Collect(ctx, env)
+		var mu sync.Mutex
+		done := false
+		warn := func(r string) {
+			mu.Lock()
+			defer mu.Unlock()
+			if done || r == "" {
+				return
+			}
+			addSkip(base, r)
+		}
+		cands, err := p.Collect(ctx, WithWarn(env, warn))
+		mu.Lock()
+		done = true
+		mu.Unlock()
 		if err != nil {
 			addSkip(base, skipReason(err))
 			continue
 		}
 		rs = append(rs, base)
 		for _, c := range cands {
+			switch c.Risk {
+			case rules.Safe, rules.Review, rules.Backup:
+			default:
+				addSkip(base, fmt.Sprintf("invalid risk %q", string(c.Risk)))
+				continue
+			}
 			r := base
 			r.Risk, r.Notes = c.Risk, c.Notes
 			r.Clean.Command = c.Clean
@@ -112,10 +116,29 @@ func collectProviders(ctx context.Context, env Env, addSkip func(rules.Rule, str
 				continue
 			}
 			var ps []string
+			firstDropped := ""
 			for _, path := range c.Paths {
-				if safeProviderPath(path, env.Home) && !ignored(path, env.Ignore) {
-					ps = append(ps, path)
+				if err := paths.CheckTarget(path, env.Home); err != nil {
+					addSkip(r, "unsafe path: "+path+" ("+err.Error()+")")
+					if firstDropped == "" {
+						firstDropped = path
+					}
+					continue
 				}
+				if ignored(path, env.Ignore) {
+					addSkip(r, "ignored: "+path)
+					if firstDropped == "" {
+						firstDropped = path
+					}
+					continue
+				}
+				ps = append(ps, path)
+			}
+			if len(c.Clean) > 0 && firstDropped != "" {
+				// The clean command acts on the whole candidate, not just the
+				// paths that were kept: fail closed.
+				addSkip(r, "partly excluded: "+id+" ("+firstDropped+")")
+				continue
 			}
 			if len(ps) == 0 {
 				continue

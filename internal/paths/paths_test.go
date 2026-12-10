@@ -1,6 +1,12 @@
 package paths
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
 
 func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 
@@ -30,15 +36,190 @@ func TestDefaultDirsNoHome(t *testing.T) {
 	}
 }
 
+func mustMkdir(t *testing.T, p string) {
+	t.Helper()
+	if err := os.MkdirAll(p, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestExpand(t *testing.T) {
 	e := env(map[string]string{"FOO": "z"})
-	if got := Expand("~/a b/$FOO", "/h", e); got != "/h/a b/z" {
-		t.Fatal(got)
+	for in, want := range map[string]string{"~/a b/$FOO": "/h/a b/z", "${FOO}/q": "z/q", "/abs": "/abs", "~": "/h"} {
+		if got, err := Expand(in, "/h", e); err != nil || got != want {
+			t.Fatal(in, got, err)
+		}
 	}
-	if got := Expand("${FOO}/q", "/h", e); got != "z/q" {
-		t.Fatal(got)
+}
+
+func TestCheckTarget(t *testing.T) {
+	home := t.TempDir() // unresolved on macOS: /var/... -> /private/var/...
+	real, _ := filepath.EvalSymlinks(home)
+	cloud := filepath.Join(home, "Library", "CloudStorage", "Dropbox")
+	mustMkdir(t, cloud)
+	mustMkdir(t, filepath.Join(home, ".cache", "x"))
+	mustSymlink(t, cloud, filepath.Join(home, "to-cloud"))
+	mustSymlink(t, filepath.Dir(real), filepath.Join(home, "up"))
+	cases := map[string]string{
+		"":                 "empty path",
+		"rel/x":            "relative path",
+		"/":                "filesystem root",
+		home:               "home folder",
+		real:               "home folder",
+		filepath.Dir(home): "contains the home folder",
+		filepath.Dir(real): "contains the home folder",
+		filepath.Join(home, "Library", "CloudStorage"): "in cloud storage",
+		cloud: "in cloud storage",
+		filepath.Join(home, "Library", "Mobile Documents", "com~apple~CloudDocs"): "in cloud storage",
+		filepath.Join(home, "to-cloud"):                                           "in cloud storage",
+		filepath.Join(home, "up"):                                                 "contains the home folder",
+		filepath.Join(home, ".cache", "x"):                                        "",
+		filepath.Join(home, "Library", "CloudStorageX"):                           "",
 	}
-	if got := Expand("/abs", "/h", e); got != "/abs" {
-		t.Fatal(got)
+	for p, want := range cases {
+		err := CheckTarget(p, home)
+		if (want == "") != (err == nil) || (err != nil && err.Error() != want) {
+			t.Errorf("CheckTarget(%q) = %v, want %q", p, err, want)
+		}
 	}
+}
+
+func TestCheckTargetSymlinkedHome(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "var", "home", "u")
+	mustMkdir(t, real)
+	mustMkdir(t, filepath.Join(real, "Library", "CloudStorage", "x"))
+	link := filepath.Join(base, "home")
+	mustSymlink(t, filepath.Join(base, "var", "home"), link)
+	home := filepath.Join(link, "u") // $HOME as a symlinked path
+	for p, want := range map[string]string{
+		real:               "home folder",
+		filepath.Dir(real): "contains the home folder",
+		link:               "contains the home folder",
+		filepath.Join(real, "Library", "CloudStorage", "x"): "in cloud storage",
+	} {
+		if err := CheckTarget(p, home); err == nil || err.Error() != want {
+			t.Errorf("CheckTarget(%q) = %v, want %q", p, err, want)
+		}
+	}
+}
+
+func TestExpandStrict(t *testing.T) {
+	get := env(map[string]string{"A": "/a", "x": "BAD"})
+	if got, err := Expand("$A/c", "/h", get); err != nil || got != "/a/c" {
+		t.Fatal(got, err)
+	}
+	for _, p := range []string{"$NOPE/foo", "${NOPE}/foo"} {
+		if _, err := Expand(p, "/h", get); err == nil || err.Error() != "unset variable $NOPE" {
+			t.Fatalf("%s: %v", p, err)
+		}
+	}
+	if got, err := Expand("~/a", "/h$x", get); err != nil || got != "/h$x/a" {
+		t.Fatalf("home must not be re-expanded: %q %v", got, err)
+	}
+}
+
+func TestCheckTargetPartialResolution(t *testing.T) {
+	home := t.TempDir()
+	mustMkdir(t, filepath.Join(home, "Library", "CloudStorage", "X"))
+	mustSymlink(t, filepath.Join(home, "Library", "CloudStorage", "X"), filepath.Join(home, "to-cloud"))
+	for p, want := range map[string]string{
+		filepath.Join(home, "to-cloud", "missing", "leaf"): "in cloud storage",
+	} {
+		if err := CheckTarget(p, home); err == nil || err.Error() != want {
+			t.Errorf("CheckTarget(%q) = %v, want %q", p, err, want)
+		}
+	}
+}
+
+func TestCheckTargetInvalidHome(t *testing.T) {
+	for _, home := range []string{"", "rel/home"} {
+		if err := CheckTarget("/tmp/x", home); err == nil || err.Error() != "invalid home" {
+			t.Errorf("home %q: %v", home, err)
+		}
+	}
+}
+
+func TestExpandMalformed(t *testing.T) {
+	get := env(map[string]string{"HOME": "/h"})
+	for _, p := range []string{"${}/tmp", "${HOME/tmp", "$/x", "/x$"} {
+		if got, err := Expand(p, "/h", get); err == nil {
+			t.Errorf("%q: want error, got %q", p, got)
+		}
+	}
+}
+
+func TestExpandEmptyValue(t *testing.T) {
+	get := env(map[string]string{"E": ""})
+	if _, err := Expand("$E/x", "/h", get); err == nil || err.Error() != "unset variable $E" {
+		t.Fatal(err)
+	}
+}
+
+func wantReason(t *testing.T, p, home, want string) {
+	t.Helper()
+	if err := CheckTarget(p, home); err == nil || err.Error() != want {
+		t.Errorf("CheckTarget(%q) = %v, want %q", p, err, want)
+	}
+}
+
+func TestCheckTargetDotDotHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "uhome")
+	mustMkdir(t, home)
+	wantReason(t, filepath.Join(home, "..", filepath.Base(home)), home, "home folder")
+	wantReason(t, filepath.Join(home, "sub", "..", ".."), home, "contains the home folder")
+}
+
+func TestCheckTargetCaseInsensitive(t *testing.T) {
+	home := t.TempDir()
+	mustMkdir(t, filepath.Join(home, "Library", "CloudStorage", "x"))
+	if _, err := os.Stat(filepath.Join(home, "library", "cloudstorage")); err != nil {
+		t.Skip("filesystem is case-sensitive")
+	}
+	wantReason(t, filepath.Join(home, "library", "cloudstorage"), home, "in cloud storage")
+	wantReason(t, filepath.Join(home, "library", "cloudstorage", "x"), home, "in cloud storage")
+	wantReason(t, strings.ToUpper(home), home, "home folder")
+}
+
+func TestCheckTargetContainsCloud(t *testing.T) {
+	home := t.TempDir()
+	mustMkdir(t, filepath.Join(home, "Library", "CloudStorage", "x"))
+	mustMkdir(t, filepath.Join(home, "Library", "Caches"))
+	wantReason(t, filepath.Join(home, "Library"), home, "contains cloud storage")
+	if err := CheckTarget(filepath.Join(home, "Library", "Caches"), home); err != nil {
+		t.Errorf("Caches: %v", err)
+	}
+	// no cloud folder on disk: Library is fine.
+	home2 := t.TempDir()
+	mustMkdir(t, filepath.Join(home2, "Library"))
+	if err := CheckTarget(filepath.Join(home2, "Library"), home2); err != nil {
+		t.Errorf("Library without cloud: %v", err)
+	}
+}
+
+func TestCheckTargetFirmlinkHome(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("darwin only")
+	}
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustMkdir(t, filepath.Join(home, "Library", "CloudStorage", "x"))
+	alt := "/System/Volumes/Data" + home
+	a, err1 := os.Stat(alt)
+	b, err2 := os.Stat(home)
+	if err1 != nil || err2 != nil || !os.SameFile(a, b) {
+		t.Skip("firmlink path unavailable")
+	}
+	wantReason(t, alt, home, "home folder")
+	wantReason(t, alt+"/Library", home, "contains cloud storage")
+	wantReason(t, alt+"/Library/CloudStorage/x", home, "in cloud storage")
 }

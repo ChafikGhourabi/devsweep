@@ -3,8 +3,11 @@ package audit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"sync"
 	"testing"
 
 	"github.com/ChafikGhourabi/devsweep/internal/rules"
@@ -36,7 +39,7 @@ func TestProviderPathCandidateMeasured(t *testing.T) {
 	write(t, filepath.Join(dir, "a.bin"), mib)
 	p := fake(Candidate{Suffix: "one", Name: "One", Risk: rules.Review, Paths: []string{dir},
 		Clean: []string{"fake clean"}, Notes: "n"})
-	rep := Run(context.Background(), nil, withProviders(env(home), p))
+	rep := mustRun(t, nil, withProviders(env(home), p))
 	it, ok := byID(rep, "fake/one")
 	if !ok {
 		t.Fatalf("no item: %+v", rep)
@@ -50,7 +53,7 @@ func TestProviderPathCandidateMeasured(t *testing.T) {
 func TestProviderReportedCandidate(t *testing.T) {
 	home := t.TempDir()
 	p := fake(Candidate{Suffix: "r", Name: "R", Risk: rules.Safe, Bytes: 5 << 20})
-	rep := Run(context.Background(), nil, withProviders(env(home), p))
+	rep := mustRun(t, nil, withProviders(env(home), p))
 	it, ok := byID(rep, "fake/r")
 	if !ok {
 		t.Fatalf("no item: %+v", rep)
@@ -62,7 +65,7 @@ func TestProviderReportedCandidate(t *testing.T) {
 }
 
 func TestProviderReportedZeroDropped(t *testing.T) {
-	rep := Run(context.Background(), nil, withProviders(env(t.TempDir()),
+	rep := mustRun(t, nil, withProviders(env(t.TempDir()),
 		fake(Candidate{Suffix: "z", Name: "Z", Risk: rules.Safe})))
 	if len(rep.Items) != 0 || len(skipReasons(rep, "fake")) != 1 || skipReasons(rep, "fake")[0] != "empty" {
 		t.Fatalf("%+v", rep)
@@ -76,7 +79,7 @@ func TestProviderOwnershipWithRule(t *testing.T) {
 	r := rule("cache", "x", rules.Safe, "~/proj/node_modules/.cache")
 	p := fake(Candidate{Suffix: "nm", Name: "NM", Risk: rules.Review,
 		Paths: []string{filepath.Join(home, "proj", "node_modules")}})
-	rep := Run(context.Background(), []rules.Rule{r}, withProviders(env(home), p))
+	rep := mustRun(t, []rules.Rule{r}, withProviders(env(home), p))
 	c, _ := byID(rep, "cache")
 	n, _ := byID(rep, "fake/nm")
 	if !near(c.Bytes, mib) || !near(n.Bytes, mib) {
@@ -91,7 +94,7 @@ func TestProviderRuleWinsSamePath(t *testing.T) {
 	home := t.TempDir()
 	write(t, filepath.Join(home, "d", "a.bin"), mib)
 	p := fake(Candidate{Suffix: "d", Name: "D", Risk: rules.Review, Paths: []string{filepath.Join(home, "d")}})
-	rep := Run(context.Background(), []rules.Rule{rule("r", "x", rules.Safe, "~/d")}, withProviders(env(home), p))
+	rep := mustRun(t, []rules.Rule{rule("r", "x", rules.Safe, "~/d")}, withProviders(env(home), p))
 	if _, ok := byID(rep, "fake/d"); ok {
 		t.Fatalf("provider should lose: %+v", rep.Items)
 	}
@@ -111,7 +114,7 @@ func TestProviderIgnoreHonoured(t *testing.T) {
 	)
 	e := withProviders(env(home), p)
 	e.Ignore = []string{filepath.Join(home, "in"), filepath.Join(home, "out", "sub")}
-	rep := Run(context.Background(), nil, e)
+	rep := mustRun(t, nil, e)
 	if _, ok := byID(rep, "fake/in"); ok {
 		t.Fatal("ignored candidate present")
 	}
@@ -135,7 +138,7 @@ func TestProviderErrorsBecomeSkips(t *testing.T) {
 	}
 	for _, c := range cases {
 		c.p.info = ProviderInfo{ID: "fake", Category: "tools"}
-		rep := Run(context.Background(), nil, withProviders(env(t.TempDir()), c.p))
+		rep := mustRun(t, nil, withProviders(env(t.TempDir()), c.p))
 		if len(rep.Items) != 0 || len(rep.Skipped) != 1 ||
 			rep.Skipped[0] != (Skip{RuleID: "fake", Category: "tools", Reason: c.want}) {
 			t.Errorf("%s: %+v", c.name, rep.Skipped)
@@ -150,7 +153,7 @@ func TestProviderOtherOSSilent(t *testing.T) {
 	}
 	p := fake(Candidate{Suffix: "r", Name: "R", Risk: rules.Safe, Bytes: mib})
 	p.info.Platforms = []string{other}
-	rep := Run(context.Background(), nil, withProviders(env(t.TempDir()), p))
+	rep := mustRun(t, nil, withProviders(env(t.TempDir()), p))
 	if len(rep.Items) != 0 || len(rep.Skipped) != 0 {
 		t.Fatalf("%+v", rep)
 	}
@@ -172,7 +175,7 @@ func TestProviderBusyCarried(t *testing.T) {
 	)
 	e := withProviders(env(home), p)
 	e.Busy = stubBusy{} // must not override provider busy state
-	rep := Run(context.Background(), nil, e)
+	rep := mustRun(t, nil, e)
 	it, _ := byID(rep, "fake/p")
 	if !it.Busy || it.BusyReason != "booted" {
 		t.Fatalf("%+v", it)
@@ -185,7 +188,7 @@ func TestProviderOrderPreserved(t *testing.T) {
 	d := []string{filepath.Join(home, "d")}
 	a := fakeProvider{info: ProviderInfo{ID: "a", Category: "c"}, cands: []Candidate{{Suffix: "x", Name: "A", Risk: rules.Safe, Paths: d}}}
 	b := fakeProvider{info: ProviderInfo{ID: "b", Category: "c"}, cands: []Candidate{{Suffix: "x", Name: "B", Risk: rules.Safe, Paths: d}}}
-	rep := Run(context.Background(), nil, withProviders(env(home), a, b))
+	rep := mustRun(t, nil, withProviders(env(home), a, b))
 	if _, ok := byID(rep, "a/x"); !ok {
 		t.Fatalf("first provider should win: %+v", rep.Items)
 	}
@@ -210,14 +213,158 @@ func TestProviderUnsafePathsDropped(t *testing.T) {
 		cands = append(cands, Candidate{Suffix: name, Name: name, Risk: rules.Safe, Paths: ps})
 	}
 	cands = append(cands, Candidate{Suffix: "mixed", Name: "mixed", Risk: rules.Safe, Paths: []string{home, ok}})
-	rep := Run(context.Background(), nil, withProviders(env(home), fake(cands...)))
+	rep := mustRun(t, nil, withProviders(env(home), fake(cands...)))
 	for name := range bad {
 		if _, found := byID(rep, "fake/"+name); found {
 			t.Errorf("unsafe candidate %s present", name)
 		}
 	}
+	reasons := map[string]bool{}
+	for _, sk := range rep.Skipped {
+		reasons[sk.Reason] = true
+	}
+	for _, want := range []string{
+		"unsafe path:  (empty path)",
+		"unsafe path: rel/dir (relative path)",
+		"unsafe path: / (filesystem root)",
+		"unsafe path: " + home + " (home folder)",
+		"unsafe path: " + filepath.Dir(home) + " (contains the home folder)",
+	} {
+		if !reasons[want] {
+			t.Errorf("missing skip reason %q in %+v", want, rep.Skipped)
+		}
+	}
 	m, found := byID(rep, "fake/mixed")
 	if !found || len(m.Paths) != 1 || m.Paths[0] != ok {
 		t.Fatalf("mixed %+v", m)
+	}
+}
+
+func TestAuditDuplicateIDBackstop(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "d1", "a.bin"), mib)
+	write(t, filepath.Join(home, "d2", "b.bin"), mib)
+	p := fakeProvider{info: ProviderInfo{ID: "p", Name: "P", Category: "tools"}, cands: []Candidate{
+		{Suffix: "x", Name: "First", Risk: rules.Safe, Paths: []string{filepath.Join(home, "d1")}},
+		{Suffix: "x", Name: "Second", Risk: rules.Safe, Paths: []string{filepath.Join(home, "d2")}},
+	}}
+	rep := mustRun(t, nil, withProviders(env(home), p))
+	if len(rep.Items) != 1 || rep.Items[0].ID != "p/x" || rep.Items[0].Name != "First" {
+		t.Fatalf("items %+v", rep.Items)
+	}
+	if got := skipReasons(rep, "p"); !reflect.DeepEqual(got, []string{"duplicate id p/x"}) {
+		t.Fatalf("skips %q", got)
+	}
+}
+
+type cancellingProvider struct{ cancel context.CancelFunc }
+
+func (cancellingProvider) Info() ProviderInfo {
+	return ProviderInfo{ID: "cancelling", Name: "Cancelling", Category: "tools"}
+}
+
+func (c cancellingProvider) Collect(context.Context, Env) ([]Candidate, error) {
+	c.cancel()
+	return nil, nil
+}
+
+func TestAuditCancelledDuringProvider(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rep, err := Run(ctx, nil, withProviders(env(t.TempDir()), cancellingProvider{cancel}))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if len(rep.Items) != 0 || len(rep.Skipped) != 0 {
+		t.Fatalf("want empty report, got %+v", rep)
+	}
+}
+
+type warnProvider struct{}
+
+func (warnProvider) Info() ProviderInfo {
+	return ProviderInfo{ID: "fake", Name: "Fake", Category: "tools"}
+}
+func (warnProvider) Collect(_ context.Context, env Env) ([]Candidate, error) {
+	env.Warn("not readable: /x")
+	return nil, nil
+}
+
+func TestProviderWarnBecomesSkip(t *testing.T) {
+	rep := mustRun(t, nil, withProviders(env(t.TempDir()), warnProvider{}))
+	if got := skipReasons(rep, "fake"); !reflect.DeepEqual(got, []string{"not readable: /x"}) {
+		t.Fatalf("skips = %v", got)
+	}
+}
+
+func TestProviderInvalidRiskDropped(t *testing.T) {
+	rep := mustRun(t, nil, withProviders(env(t.TempDir()),
+		fake(Candidate{Suffix: "m", Name: "M", Risk: "maybe", Bytes: 1 << 20})))
+	if len(rep.Items) != 0 {
+		t.Fatalf("items = %v", rep.Items)
+	}
+	if got := skipReasons(rep, "fake"); !reflect.DeepEqual(got, []string{`invalid risk "maybe"`}) {
+		t.Fatalf("skips = %v", got)
+	}
+}
+
+func TestNilProviderIgnored(t *testing.T) {
+	rep := mustRun(t, nil, withProviders(env(t.TempDir()), nil,
+		fake(Candidate{Suffix: "r", Name: "R", Risk: rules.Safe, Bytes: 1 << 20})))
+	if _, ok := byID(rep, "fake/r"); !ok {
+		t.Fatalf("items = %v", rep.Items)
+	}
+}
+
+type concurrentWarnProvider struct{}
+
+func (concurrentWarnProvider) Info() ProviderInfo {
+	return ProviderInfo{ID: "fake", Name: "Fake", Category: "tools"}
+}
+func (concurrentWarnProvider) Collect(_ context.Context, env Env) ([]Candidate, error) {
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			env.Warn(fmt.Sprintf("w%d", i))
+		}()
+	}
+	wg.Wait()
+	return nil, nil
+}
+
+func TestProviderWarnConcurrent(t *testing.T) {
+	rep := mustRun(t, nil, withProviders(env(t.TempDir()), concurrentWarnProvider{}))
+	if got := skipReasons(rep, "fake"); len(got) != 20 {
+		t.Fatalf("skips = %d: %v", len(got), got)
+	}
+}
+
+func TestProviderPartlyIgnoredWithCleanDropped(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "a", "f"), mib)
+	write(t, filepath.Join(home, "b", "f"), mib)
+	a, b := filepath.Join(home, "a"), filepath.Join(home, "b")
+	p := fake(
+		Candidate{Suffix: "grp", Name: "Grp", Risk: rules.Safe, Paths: []string{a, b}, Clean: []string{"tool", "rm"}},
+		Candidate{Suffix: "nocmd", Name: "NoCmd", Risk: rules.Safe, Paths: []string{a, b}},
+	)
+	e := withProviders(env(home), p)
+	e.Ignore = []string{b}
+	rep := mustRun(t, nil, e)
+	if _, ok := byID(rep, "fake/grp"); ok {
+		t.Fatal("partly ignored candidate with a clean command must be dropped")
+	}
+	if it, ok := byID(rep, "fake/nocmd"); !ok || len(it.Paths) != 1 || it.Paths[0] != a {
+		t.Fatalf("no-command candidate keeps remaining paths: %+v", it)
+	}
+	got := skipReasons(rep, "fake")
+	want := map[string]bool{"ignored: " + b: true, "partly excluded: fake/grp (" + b + ")": true}
+	for _, g := range got {
+		delete(want, g)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing skips %v in %v", want, got)
 	}
 }
