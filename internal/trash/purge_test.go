@@ -132,3 +132,23 @@ func TestPurgeNeverTouchesOutside(t *testing.T) {
 		t.Error("entry remains")
 	}
 }
+
+func TestExpiredListsWithoutPurging(t *testing.T) {
+	w := testfs.NewWorld(t)
+	s := newStore(w)
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	p := w.WriteFile("a/f", 10)
+	s.now = func() time.Time { return now.AddDate(0, 0, -31) }
+	id, err := s.Move(context.Background(), item(p), []string{p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.now = func() time.Time { return now }
+	ids, err := s.Expired(30)
+	if err != nil || len(ids) != 1 || ids[0] != id || !exists(filepath.Join(s.trashRoot(), id)) {
+		t.Errorf("%v %v", ids, err)
+	}
+	if ids, _ := s.Expired(60); len(ids) != 0 {
+		t.Errorf("%v", ids)
+	}
+}

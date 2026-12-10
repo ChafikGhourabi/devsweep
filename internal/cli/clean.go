@@ -59,17 +59,29 @@ func newCleanEngine(st state, lg clean.Logger, runID string) *clean.Engine {
 type prompter struct {
 	r   *bufio.Reader
 	out io.Writer
-	nl  bool // echo a newline after each answer (input is not a terminal)
 }
 
-// ask prints q and reads one line; EOF gives "".
-func (p *prompter) ask(q string) string {
-	fmt.Fprint(p.out, q)
-	line, _ := p.r.ReadString('\n')
-	if p.nl {
-		fmt.Fprintln(p.out)
+// ask prints q and reads one line; EOF gives "". A cancelled ctx returns its
+// error, even while the read is still blocked.
+func (p *prompter) ask(ctx context.Context, q string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
-	return strings.ToLower(strings.TrimSpace(line))
+	fmt.Fprint(p.out, q)
+	got := make(chan string, 1)
+	go func() {
+		line, _ := p.r.ReadString('\n')
+		got <- line
+	}()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case line := <-got:
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		return strings.ToLower(strings.TrimSpace(line)), nil
+	}
 }
 
 func isYes(a string) bool { return a == "y" || a == "yes" }
@@ -185,12 +197,17 @@ func runClean(cmd *cobra.Command, out io.Writer, deps Deps, a cleanArgs) error {
 		deps.AfterPlan()
 	}
 
-	pr := &prompter{r: bufio.NewReader(deps.stdin()), out: out, nl: !term}
+	pr := &prompter{r: bufio.NewReader(deps.stdin()), out: out}
+	var askErr error
 	var approve clean.Approver
 	if len(plan.Items) > 0 && !a.yes {
 		if a.interactive {
 			approve = func(p clean.Planned) clean.Decision {
-				ans := pr.ask(fmt.Sprintf("Clean %s (%s, %s)? [y/N/q]", p.Item.Name, format.Bytes(p.Item.Bytes), p.How))
+				ans, err := pr.ask(ctx, fmt.Sprintf("Clean %s (%s, %s)? [y/N/q]", p.Item.Name, format.Bytes(p.Item.Bytes), p.How))
+				if err != nil {
+					askErr = err
+					return clean.Quit
+				}
 				switch {
 				case isYes(ans):
 					return clean.Yes
@@ -204,18 +221,21 @@ func runClean(cmd *cobra.Command, out io.Writer, deps Deps, a cleanArgs) error {
 			for _, pl := range plan.Items {
 				sum += pl.Item.Bytes
 			}
-			if !isYes(pr.ask(fmt.Sprintf("Clean %d items, %s? [y/N]", len(plan.Items), format.Bytes(sum)))) {
+			ans, err := pr.ask(ctx, fmt.Sprintf("Clean %d items, %s? [y/N]", len(plan.Items), format.Bytes(sum)))
+			if err != nil {
+				return err
+			}
+			if !isYes(ans) {
 				fmt.Fprintln(out, "nothing cleaned")
 				return nil
 			}
 		}
 	}
-	if len(plan.Items) == 0 && len(plan.Missing) == 0 && !hasNamedExcluded(plan) {
+	if nothingToDo(plan) {
 		if a.asJSON {
-			return writeJSON(out, runJSON(clean.Result{RunID: runID}))
+			return writeJSON(out, runJSON(plan, clean.Result{RunID: runID}))
 		}
-		fmt.Fprintln(out, "nothing to clean")
-		return nil
+		return nil // printPlan already said so
 	}
 
 	res := eng.Run(ctx, plan, approve)
@@ -223,11 +243,14 @@ func runClean(cmd *cobra.Command, out io.Writer, deps Deps, a cleanArgs) error {
 		fmt.Fprintf(errw, "warning: could not write log: %v\n", res.LogErr)
 	}
 	if a.asJSON {
-		if err := writeJSON(out, runJSON(res)); err != nil {
+		if err := writeJSON(out, runJSON(plan, res)); err != nil {
 			return err
 		}
 	} else {
 		printResult(out, res)
+	}
+	if askErr != nil {
+		return askErr
 	}
 	if code := res.ExitCode(); code != 0 {
 		return &ExitError{Code: code}
@@ -243,6 +266,11 @@ func ifJSON(asJSON bool, to, w io.Writer) io.Writer {
 	return w
 }
 
+// nothingToDo is true when nothing is selected and nothing named needs a report.
+func nothingToDo(p clean.Plan) bool {
+	return len(p.Items) == 0 && len(p.Missing) == 0 && !hasNamedExcluded(p)
+}
+
 func hasNamedExcluded(p clean.Plan) bool {
 	for _, x := range p.Excluded {
 		if x.Named {
@@ -252,22 +280,49 @@ func hasNamedExcluded(p clean.Plan) bool {
 	return false
 }
 
-// autoPurge removes trash entries older than the retention and logs one
-// started/ok pair per purged id.
-func autoPurge(ctx context.Context, st state, lg *runlog.Log, runID string, w, errw io.Writer) error {
-	ids, freed, perr := st.Trash.PurgeExpired(ctx, st.Cfg.TrashRetentionDays)
+// autoPurge removes trash entries older than the retention, write-ahead: it
+// lists the expired ids, logs "started" for each, purges them one by one and
+// logs "ok" or "error" for each. If a started line cannot be written nothing
+// is purged.
+func autoPurge(ctx context.Context, st state, lg clean.Logger, runID string, w, errw io.Writer) error {
+	ids, err := st.Trash.Expired(st.Cfg.TrashRetentionDays)
+	if err != nil {
+		fmt.Fprintf(errw, "warning: auto-purge: %v\n", err)
+		return nil
+	}
+	entry := func(id, result string, perr error) error {
+		e := runlog.Entry{Time: time.Now(), Run: runID, Action: runlog.ActionPurge, Entry: id, Result: result}
+		if perr != nil {
+			e.Error = perr.Error()
+		}
+		return lg.Append(e)
+	}
 	for _, id := range ids {
-		for _, res := range []string{runlog.ResultStarted, runlog.ResultOK} {
-			if err := lg.Append(runlog.Entry{Time: time.Now(), Run: runID, Action: runlog.ActionPurge, Entry: id, Result: res}); err != nil {
-				return err
-			}
+		if err := entry(id, runlog.ResultStarted, nil); err != nil {
+			return err
 		}
 	}
-	if perr != nil {
-		fmt.Fprintf(errw, "warning: auto-purge: %v\n", perr)
+	var purged int
+	var freed int64
+	for _, id := range ids {
+		n, f, perr := st.Trash.Purge(ctx, []string{id})
+		if perr == nil && n == 1 {
+			purged++
+			freed += f
+			err = entry(id, runlog.ResultOK, nil)
+		} else {
+			if perr == nil {
+				perr = errors.New("not purged")
+			}
+			fmt.Fprintf(errw, "warning: auto-purge %s: %v\n", id, perr)
+			err = entry(id, runlog.ResultError, perr)
+		}
+		if err != nil {
+			return err
+		}
 	}
-	if len(ids) > 0 {
-		fmt.Fprintf(w, "purged %d expired trash entries (freed %s)\n", len(ids), format.ExactBytes(uint64(max(freed, 0))))
+	if purged > 0 {
+		fmt.Fprintf(w, "purged %d expired trash entries (freed %s)\n", purged, format.Bytes(freed))
 	}
 	return nil
 }
@@ -292,8 +347,11 @@ func printPlan(out io.Writer, p clean.Plan) {
 	if p.BackupNotNamed > 0 {
 		fmt.Fprintf(out, "%d backup items not selected (name one to move it to the trash)\n", p.BackupNotNamed)
 	}
-	if len(p.Items) == 0 {
+	if nothingToDo(p) {
 		fmt.Fprintln(out, "nothing to clean")
+		return
+	}
+	if len(p.Items) == 0 {
 		return
 	}
 	fmt.Fprintf(out, "frees %s now · %s to trash\n", format.Bytes(p.FreesNow), format.Bytes(p.ToTrash))
@@ -378,7 +436,7 @@ func dryRunJSON(p clean.Plan) map[string]any {
 	}
 }
 
-func runJSON(res clean.Result) map[string]any {
+func runJSON(plan clean.Plan, res clean.Result) map[string]any {
 	type item struct {
 		ID     string `json:"id"`
 		Name   string `json:"name"`
@@ -392,8 +450,22 @@ func runJSON(res clean.Result) map[string]any {
 	for _, it := range res.Items {
 		items = append(items, item{it.ID, it.Name, string(it.Action), string(it.Status), it.Reason, it.Bytes, it.Entry})
 	}
+	type excl struct {
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Reason string `json:"reason"`
+		Named  bool   `json:"named"`
+	}
+	excluded := []excl{}
+	for _, x := range plan.Excluded {
+		excluded = append(excluded, excl{x.Item.ID, x.Item.Name, x.Reason, x.Named})
+	}
+	var freedErr any
+	if res.FreedErr != nil {
+		freedErr = res.FreedErr.Error()
+	}
 	return map[string]any{
-		"run_id": res.RunID, "items": items,
+		"run_id": res.RunID, "items": items, "excluded": excluded, "freed_error": freedErr,
 		"done": count(res, clean.StatusDone), "partial": count(res, clean.StatusPartial),
 		"skipped": count(res, clean.StatusSkipped), "failed": count(res, clean.StatusFailed),
 		"declined":  count(res, clean.StatusDeclined),

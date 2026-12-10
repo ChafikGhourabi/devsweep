@@ -61,6 +61,32 @@ func (s *Store) PurgeOlderThan(_ context.Context, days int) ([]string, int64, er
 	return s.purgeDirs(targets)
 }
 
+// Expired returns the ids of entries created more than days days ago, the
+// ones PurgeOlderThan(days) would purge, without touching anything.
+func (s *Store) Expired(days int) ([]string, error) {
+	if days <= 0 {
+		return nil, errors.New("older-than must be at least 1 day")
+	}
+	if _, err := s.safeRoots(); err != nil {
+		return nil, err
+	}
+	if days > 3_650_000 {
+		return nil, nil
+	}
+	cutoff := s.now().AddDate(0, 0, -days)
+	all, err := s.entries()
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, e := range all {
+		if e.Created.Before(cutoff) {
+			ids = append(ids, e.ID)
+		}
+	}
+	return ids, nil
+}
+
 // PurgeExpired is PurgeOlderThan(retentionDays).
 func (s *Store) PurgeExpired(ctx context.Context, retentionDays int) ([]string, int64, error) {
 	return s.PurgeOlderThan(ctx, retentionDays)

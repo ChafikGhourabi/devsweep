@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,11 +15,13 @@ import (
 	"time"
 
 	"github.com/ChafikGhourabi/devsweep/internal/audit"
+	"github.com/ChafikGhourabi/devsweep/internal/clean"
 	"github.com/ChafikGhourabi/devsweep/internal/config"
 	"github.com/ChafikGhourabi/devsweep/internal/execx"
 	"github.com/ChafikGhourabi/devsweep/internal/lock"
 	"github.com/ChafikGhourabi/devsweep/internal/paths"
 	"github.com/ChafikGhourabi/devsweep/internal/rules"
+	"github.com/ChafikGhourabi/devsweep/internal/runlog"
 	"github.com/ChafikGhourabi/devsweep/internal/testfs"
 	"github.com/ChafikGhourabi/devsweep/internal/trash"
 )
@@ -357,6 +360,7 @@ func TestCleanExitCodes(t *testing.T) {
 		}
 	})
 	t.Run("partial", func(t *testing.T) {
+		skipIfRoot(t)
 		rs := []rules.Rule{rule("pp", rules.Safe, "proj/cache")}
 		w, deps := cleanWorld(t, rs...)
 		w.WriteFile("proj/cache/g.bin", 10)
@@ -432,11 +436,14 @@ func TestCleanAutoPurge(t *testing.T) {
 	if r.code != 0 || exists(old) {
 		t.Fatalf("code=%d purged=%v out=%s", r.code, !exists(old), r.out)
 	}
-	pi, ci := strings.Index(r.out, "purged 1 expired trash entries (freed "), strings.Index(r.out, "frees ")
+	pi, ci := strings.Index(r.out, "purged 1 expired trash entries (freed ~"), strings.Index(r.out, "frees ")
 	if pi < 0 || ci < pi {
 		t.Errorf("purge line missing or after the plan: %s", r.out)
 	}
 	logb, _ := os.ReadFile(filepath.Join(w.State, "log.jsonl"))
+	if si, oi := strings.Index(string(logb), `"result":"started"`), strings.Index(string(logb), `"result":"ok"`); si < 0 || oi < si {
+		t.Errorf("started must precede ok: %s", logb)
+	}
 	if n := strings.Count(string(logb), `"action":"purge"`); n != 2 || !strings.Contains(string(logb), `"entry":"20200101-000000-1"`) ||
 		!strings.Contains(string(logb), `"result":"started"`) {
 		t.Errorf("log: %s", logb)
@@ -501,6 +508,7 @@ func TestCleanIgnoresOwnState(t *testing.T) {
 }
 
 func TestCleanSummaryAndJSONCounts(t *testing.T) {
+	skipIfRoot(t)
 	// done, partial, skipped, failed
 	rs := []rules.Rule{rule("dn", rules.Safe, "c/dn"), rule("pp", rules.Safe, "proj/cache"), rule("sk", rules.Safe, "c/sk"), rule("fl", rules.Safe, "c/fl")}
 	rs[3].Paths = []rules.PathSpec{{Path: "~/c/fl"}}
@@ -656,5 +664,167 @@ func TestCleanRunnerCarriesCleanTimeout(t *testing.T) {
 	}
 	if got, ok := st.Trash.Runner.(execx.OSRunner); !ok || got != want {
 		t.Errorf("trash runner = %#v", st.Trash.Runner)
+	}
+}
+
+func skipIfRoot(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("chmod-based failures do not apply to root")
+	}
+}
+
+func emptyDeps(t *testing.T) (*testfs.World, Deps) {
+	t.Helper()
+	w, deps := cleanWorld(t)
+	deps.Rules = []rules.Rule{rule("zz", rules.Safe, "nothing/here")}
+	return w, deps
+}
+
+func TestCleanEmptyPlan(t *testing.T) {
+	_, deps := emptyDeps(t)
+	for _, tc := range []struct {
+		args []string
+		term bool
+	}{{[]string{"--yes"}, false}, {nil, true}} {
+		r := runC(t, deps, "", tc.term, append([]string{"clean"}, tc.args...)...)
+		if r.code != 0 || r.out != "nothing to clean\n" {
+			t.Errorf("%v: code=%d out=%q", tc.args, r.code, r.out)
+		}
+	}
+	if r := runC(t, deps, "", false, "clean", "--dry-run"); r.code != 0 || r.out != "nothing to clean\n" {
+		t.Errorf("dry-run: code=%d out=%q", r.code, r.out)
+	}
+	r := runC(t, deps, "", false, "clean", "--yes", "--json")
+	var m map[string]any
+	if err := json.Unmarshal([]byte(r.out), &m); err != nil || r.code != 0 {
+		t.Fatalf("%v %d %s", err, r.code, r.out)
+	}
+	if items, ok := m["items"].([]any); !ok || len(items) != 0 {
+		t.Errorf("items: %v", m["items"])
+	}
+	for _, k := range []string{"run_id", "done", "partial", "skipped", "failed", "declined", "estimated", "freed", "freed_error", "to_trash", "interrupted", "excluded"} {
+		if _, ok := m[k]; !ok {
+			t.Errorf("missing key %s", k)
+		}
+	}
+}
+
+type blockingReader struct{ ch chan struct{} }
+
+func (b blockingReader) Read([]byte) (int, error) { <-b.ch; return 0, io.EOF }
+
+func TestCleanInterruptAtPrompts(t *testing.T) {
+	for _, args := range [][]string{{"clean"}, {"clean", "-i"}} {
+		w, deps := cleanWorld(t, threeRules()...)
+		br := blockingReader{ch: make(chan struct{})}
+		ctx, cancel := context.WithCancel(context.Background())
+		deps.AfterPlan = func() { go func() { time.Sleep(50 * time.Millisecond); cancel() }() }
+		term := true
+		deps.Stdin, deps.StdinIsTerminal = br, &term
+		var out bytes.Buffer
+		cmd := NewRootCmdWith(&out, deps)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs(args)
+		done := make(chan error, 1)
+		go func() { done <- cmd.ExecuteContext(ctx) }()
+		select {
+		case err := <-done:
+			if exitCode(err) != 130 || strings.Contains(out.String(), "nothing cleaned") {
+				t.Errorf("%v: code=%d out=%q", args, exitCode(err), out.String())
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%v: blocked past cancel", args)
+		}
+		close(br.ch)
+		if !exists(filepath.Join(w.Home, "c/aa/f.bin")) {
+			t.Errorf("%v: touched", args)
+		}
+	}
+}
+
+func TestCleanNamedExcludedExit2EvenWhenPlanEmpty(t *testing.T) {
+	rs := threeRules()
+	rs[0].Busy = rules.BusySpec{Processes: []string{"x"}}
+	_, deps := cleanWorld(t, rs...)
+	deps.Env.Busy = stubBusy{}
+	r := runC(t, deps, "", false, "clean", "--yes", "--json", "aa")
+	if r.code != 2 {
+		t.Fatalf("code=%d out=%s", r.code, r.out)
+	}
+	var m struct {
+		Excluded []struct {
+			ID, Name, Reason string
+			Named            bool
+		}
+	}
+	if err := json.Unmarshal([]byte(r.out), &m); err != nil || len(m.Excluded) != 1 || !m.Excluded[0].Named || m.Excluded[0].Reason != "in use: stub busy" {
+		t.Errorf("%v %+v\n%s", err, m, r.out)
+	}
+}
+
+func TestCleanJSONFreedError(t *testing.T) {
+	m := runJSON(clean.Plan{}, clean.Result{FreedErr: errors.New("statfs gone")})
+	if m["freed_error"] != "statfs gone" {
+		t.Errorf("%v", m["freed_error"])
+	}
+	if m := runJSON(clean.Plan{}, clean.Result{}); m["freed_error"] != nil {
+		t.Errorf("%v", m["freed_error"])
+	}
+	var b bytes.Buffer
+	printResult(&b, clean.Result{FreedErr: errors.New("x")})
+	if !strings.Contains(b.String(), "actually freed could not measure") {
+		t.Errorf("%s", b.String())
+	}
+}
+
+func TestCleanDryRunWhileLockHeld(t *testing.T) {
+	w, deps := cleanWorld(t, threeRules()...)
+	lk, err := lock.Acquire(filepath.Join(w.State, "lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lk.Release() }()
+	if r := runC(t, deps, "", false, "clean", "--dry-run"); r.code != 0 || !strings.Contains(r.out, "Item aa") {
+		t.Errorf("code=%d errs=%q", r.code, r.errs)
+	}
+}
+
+func TestCleanJSONPurgeNoticeOnStderr(t *testing.T) {
+	w, deps := cleanWorld(t, threeRules()...)
+	plantExpired(t, w.State)
+	r := runC(t, deps, "", false, "clean", "--yes", "--json")
+	var m map[string]any
+	if err := json.Unmarshal([]byte(r.out), &m); err != nil || !strings.Contains(r.errs, "purged 1 expired trash entries (freed ~") {
+		t.Errorf("%v out=%q errs=%q", err, r.out, r.errs)
+	}
+}
+
+func TestCleanInteractiveNamedBackup(t *testing.T) {
+	w, deps := cleanWorld(t, rule("bk", rules.Backup, "c/bk"))
+	r := runC(t, deps, "y\n", true, "clean", "-i", "bk")
+	if r.code != 0 || !strings.Contains(r.out, "Clean Item bk (~1.0 MB, move to trash)? [y/N/q]") || exists(filepath.Join(w.Home, "c/bk")) {
+		t.Fatalf("code=%d out=%q", r.code, r.out)
+	}
+	if m, _ := filepath.Glob(filepath.Join(w.State, "trash", "*", "manifest.json")); len(m) != 1 {
+		t.Errorf("manifests %v", m)
+	}
+}
+
+type failLog struct{ n int }
+
+func (f *failLog) Append(runlog.Entry) error { f.n++; return errors.New("disk full") }
+
+func TestCleanAutoPurgeWriteAhead(t *testing.T) {
+	w, deps := cleanWorld(t, threeRules()...)
+	old := plantExpired(t, w.State)
+	st, err := deps.resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lg := &failLog{}
+	err = autoPurge(context.Background(), st, lg, "run", io.Discard, io.Discard)
+	if err == nil || !exists(old) || lg.n != 1 {
+		t.Errorf("err=%v kept=%v appends=%d", err, exists(old), lg.n)
 	}
 }
