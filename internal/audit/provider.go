@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/ChafikGhourabi/devsweep/internal/paths"
@@ -73,7 +74,20 @@ func collectProviders(ctx context.Context, env Env, addSkip func(rules.Rule, str
 			continue
 		}
 		base := rules.Rule{ID: info.ID, Name: info.Name, Category: info.Category}
-		cands, err := p.Collect(ctx, WithWarn(env, func(r string) { addSkip(base, r) }))
+		var mu sync.Mutex
+		done := false
+		warn := func(r string) {
+			mu.Lock()
+			defer mu.Unlock()
+			if done || r == "" {
+				return
+			}
+			addSkip(base, r)
+		}
+		cands, err := p.Collect(ctx, WithWarn(env, warn))
+		mu.Lock()
+		done = true
+		mu.Unlock()
 		if err != nil {
 			addSkip(base, skipReason(err))
 			continue

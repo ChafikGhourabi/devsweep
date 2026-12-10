@@ -404,3 +404,16 @@ func TestIgnoreUnsetVariableIsError(t *testing.T) {
 		t.Fatalf("got %v, want %q", err, want)
 	}
 }
+
+func TestCLINilProviderIgnored(t *testing.T) {
+	deps, _ := fixture(t)
+	deps.Providers = []audit.Provider{nil, fakeProvider{
+		info: audit.ProviderInfo{ID: "fake-prov", Name: "Fake", Category: "x"},
+		err:  audit.ErrNotRunning,
+	}}
+	for _, args := range [][]string{{"rules", "list"}, {"inspect", "fake-prov"}, {"doctor"}} {
+		if _, _, err := run(t, deps, args...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+}

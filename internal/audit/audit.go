@@ -37,7 +37,9 @@ type Env struct {
 }
 
 // Warn reports a provider-level drop (a path or entry it could not use); Run
-// records it as a skip on the calling provider. No-op outside Run.
+// records it as a skip on the calling provider. It must be called during
+// Collect (any goroutine, before Collect returns); later calls are ignored.
+// No-op outside Run.
 func (e Env) Warn(reason string) {
 	if e.warn != nil {
 		e.warn(reason)

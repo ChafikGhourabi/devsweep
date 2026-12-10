@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/ChafikGhourabi/devsweep/internal/audit"
@@ -87,6 +88,7 @@ func (d Deps) resolve() (state, error) {
 	case d.Env == nil:
 		st.Env.Providers, st.ConfigWarnings = providers.Builtin(cfg, st.Dirs)
 	}
+	st.Env.Providers = slices.DeleteFunc(slices.Clone(st.Env.Providers), func(p audit.Provider) bool { return p == nil })
 	if st.Env.Getenv == nil {
 		st.Env.Getenv = os.Getenv
 	}

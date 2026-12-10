@@ -3,9 +3,11 @@ package audit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"sync"
 	"testing"
 
 	"github.com/ChafikGhourabi/devsweep/internal/rules"
@@ -311,5 +313,30 @@ func TestNilProviderIgnored(t *testing.T) {
 		fake(Candidate{Suffix: "r", Name: "R", Risk: rules.Safe, Bytes: 1 << 20})))
 	if _, ok := byID(rep, "fake/r"); !ok {
 		t.Fatalf("items = %v", rep.Items)
+	}
+}
+
+type concurrentWarnProvider struct{}
+
+func (concurrentWarnProvider) Info() ProviderInfo {
+	return ProviderInfo{ID: "fake", Name: "Fake", Category: "tools"}
+}
+func (concurrentWarnProvider) Collect(_ context.Context, env Env) ([]Candidate, error) {
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			env.Warn(fmt.Sprintf("w%d", i))
+		}()
+	}
+	wg.Wait()
+	return nil, nil
+}
+
+func TestProviderWarnConcurrent(t *testing.T) {
+	rep := mustRun(t, nil, withProviders(env(t.TempDir()), concurrentWarnProvider{}))
+	if got := skipReasons(rep, "fake"); len(got) != 20 {
+		t.Fatalf("skips = %d: %v", len(got), got)
 	}
 }
