@@ -45,15 +45,22 @@ func (d Deps) stdinIsTerminal() bool {
 // the runner (clean commands and the Docker export) carries clean_timeout;
 // tests inject their own through Env.
 func newCleanEngine(st state, lg clean.Logger, runID string) *clean.Engine {
+	runner := longRunner(st)
+	return &clean.Engine{
+		Rules: st.Rules, Env: st.Env, Runner: runner, Trash: st.Trash, Log: lg,
+		Protected: st.Protected, RunID: runID, CleanTimeout: st.Cfg.CleanTimeout,
+	}
+}
+
+// longRunner returns the runner for long operations (clean commands, Docker
+// export and restore) and sets it on the trash store.
+func longRunner(st state) execx.Runner {
 	runner := st.Env.Runner
 	if st.RealEnv {
 		runner = execx.OSRunner{Timeout: st.Cfg.CleanTimeout}
 	}
 	st.Trash.Runner = runner
-	return &clean.Engine{
-		Rules: st.Rules, Env: st.Env, Runner: runner, Trash: st.Trash, Log: lg,
-		Protected: st.Protected, RunID: runID, CleanTimeout: st.Cfg.CleanTimeout,
-	}
+	return runner
 }
 
 type prompter struct {

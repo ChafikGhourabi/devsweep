@@ -32,6 +32,9 @@ type Deps struct {
 	// AfterPlan is a test-only hook called after clean built its plan and
 	// before the first confirmation. It is nil in production.
 	AfterPlan func()
+	// AfterPurgeEntry is a test-only hook called after trash purge finished
+	// one entry (and logged it). It is nil in production.
+	AfterPurgeEntry func(id string)
 }
 
 // state is everything a command needs, resolved from deps and the real OS.

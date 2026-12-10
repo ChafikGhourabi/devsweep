@@ -28,6 +28,7 @@ func NewRootCmdWith(out io.Writer, deps Deps) *cobra.Command {
 	root.AddCommand(newScanCmd(out))
 	root.AddCommand(newAuditCmd(out, deps))
 	root.AddCommand(newCleanCmd(out, deps))
+	root.AddCommand(newTrashCmd(out, deps))
 	root.AddCommand(newInspectCmd(out, deps))
 	root.AddCommand(newRulesCmd(out, deps))
 	root.AddCommand(newDoctorCmd(out, deps))
