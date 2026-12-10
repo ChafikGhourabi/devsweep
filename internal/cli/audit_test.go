@@ -417,3 +417,21 @@ func TestCLINilProviderIgnored(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanHow(t *testing.T) {
+	cases := []struct {
+		name string
+		it   audit.Item
+		want string
+	}{
+		{"command", audit.Item{Risk: rules.Safe, Clean: []string{"uv", "cache", "prune"}}, "uv cache prune"},
+		{"backup with paths", audit.Item{Risk: rules.Backup, Paths: []string{"/x"}}, "move to trash"},
+		{"backup without paths", audit.Item{Risk: rules.Backup}, "export to trash"},
+		{"review with paths", audit.Item{Risk: rules.Review, Paths: []string{"/x"}}, "delete"},
+	}
+	for _, c := range cases {
+		if got := cleanHow(c.it); got != c.want {
+			t.Errorf("%s: cleanHow = %q, want %q", c.name, got, c.want)
+		}
+	}
+}

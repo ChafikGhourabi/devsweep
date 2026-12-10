@@ -63,10 +63,7 @@ func printItem(out io.Writer, it audit.Item, source, home string) {
 	if !it.NewestMod.IsZero() {
 		newest = it.NewestMod.Format("2006-01-02")
 	}
-	clean := "delete"
-	if len(it.Clean) > 0 {
-		clean = strings.Join(it.Clean, " ")
-	}
+	clean := cleanHow(it)
 	busy := "no"
 	if it.Busy {
 		busy = "yes: " + it.BusyReason
