@@ -432,3 +432,60 @@ func TestValidateAgeAndPathErrors(t *testing.T) {
 		t.Errorf("valid each_child age: %v", err)
 	}
 }
+
+func TestValidateBackupWithCleanRejected(t *testing.T) {
+	r := valid()
+	r.Risk = Backup
+	r.Clean = CleanSpec{Command: []string{"x"}}
+	if err := r.Validate(); err == nil || err.Error() != "backup rules cannot have a clean command" {
+		t.Fatalf("got %v", err)
+	}
+	r.Clean = CleanSpec{}
+	if err := r.Validate(); err != nil {
+		t.Fatalf("backup without command: %v", err)
+	}
+	r = valid()
+	r.Clean = CleanSpec{Command: []string{"x"}}
+	if err := r.Validate(); err != nil {
+		t.Fatalf("safe with command: %v", err)
+	}
+}
+
+func TestRuleFileSecondDocumentRejected(t *testing.T) {
+	rule := func(id string) string {
+		return "id: " + id + "\nname: N\ncategory: c\nrisk: safe\npaths: [/tmp/x]\n"
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.yaml"), []byte(rule("one")+"---\n"+rule("two")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.yaml"), []byte(rule("three")+"---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rs, ws, err := LoadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ws) != 1 || filepath.Base(ws[0].File) != "a.yaml" || ws[0].Err != "only one YAML document is allowed" {
+		t.Fatalf("ws=%+v", ws)
+	}
+	if len(rs) != 1 || rs[0].ID != "three" {
+		t.Fatalf("rs=%+v", rs)
+	}
+}
+
+func TestResolveDedupesByIdentity(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "real", "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "real"), filepath.Join(home, "link")); err != nil {
+		t.Fatal(err)
+	}
+	r := Rule{ID: "dup", Name: "d", Category: "c", Risk: Safe, Paths: []PathSpec{{Path: "~/real/x"}, {Path: "~/link/x"}}}
+	env := func(string) string { return "" }
+	got, _ := Resolve(context.Background(), r, &execx.FakeRunner{}, "darwin", home, env)
+	if len(got) != 1 || filepath.Base(got[0].Path) != "x" {
+		t.Fatalf("got %+v", got)
+	}
+}

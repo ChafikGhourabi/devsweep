@@ -27,6 +27,10 @@ func newAuditCmd(out io.Writer, deps Deps) *cobra.Command {
 				return err
 			}
 			warnSkipped(cmd.ErrOrStderr(), st.Warnings)
+			warnConfig(cmd.ErrOrStderr(), st.ConfigWarnings)
+			if st.RootsErr != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: trash roots could not be read, so volume trash folders are not hidden: %v\n", st.RootsErr)
+			}
 			rep, err := audit.Run(cmd.Context(), st.Rules, st.Env)
 			if err != nil {
 				return err
@@ -72,20 +76,6 @@ func how(it audit.Item) string {
 		return "in use: " + it.BusyReason
 	}
 	return cleanHow(it)
-}
-
-// cleanHow says how an item is cleaned: its clean command, a move or export
-// to trash for backup items, otherwise a plain delete.
-func cleanHow(it audit.Item) string {
-	switch {
-	case len(it.Clean) > 0:
-		return strings.Join(it.Clean, " ")
-	case it.Risk == rules.Backup && len(it.Paths) > 0:
-		return "move to trash"
-	case it.Risk == rules.Backup:
-		return "export to trash"
-	}
-	return "delete"
 }
 
 func age(it audit.Item, now time.Time) string {

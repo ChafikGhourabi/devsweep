@@ -5,9 +5,21 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 )
+
+// firmlinkRoot is the mount that firmlinks mirror the system volume under
+// (macOS); empty elsewhere. Tests override it.
+var firmlinkRoot = defaultFirmlinkRoot()
+
+func defaultFirmlinkRoot() string {
+	if runtime.GOOS == "darwin" {
+		return "/System/Volumes/Data"
+	}
+	return ""
+}
 
 // Dirs holds the resolved directories.
 type Dirs struct{ Home, Config, State string }
@@ -98,29 +110,125 @@ func validName(n string) bool {
 	return true
 }
 
-// forms returns the cleaned path and, when they differ, its symlink-resolved
-// form and its partially resolved form (the longest existing ancestor
-// resolved, the missing remainder re-appended).
+// maxHops bounds the symlink link texts forms follows by hand.
+const maxHops = 40
+
+// forms returns the cleaned path and, when it differs, its resolved form: the
+// longest existing ancestor symlink-resolved, the missing remainder
+// re-appended. A component that does not resolve but is a symlink (dangling
+// or looping) is replaced by its link text, up to maxHops times.
 func forms(p string) []string {
 	c := filepath.Clean(p)
 	out := []string{c}
-	var rest []string
-	for cur := c; ; {
-		if r, err := filepath.EvalSymlinks(cur); err == nil {
-			r = filepath.Join(append([]string{r}, rest...)...)
-			if r != c {
-				out = append(out, r)
-			}
-			break
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			break
-		}
-		rest = append([]string{filepath.Base(cur)}, rest...)
-		cur = parent
+	if r := resolveLoose(c); r != c {
+		out = append(out, r)
 	}
 	return out
+}
+
+func resolveLoose(c string) string {
+	hops := 0
+	cur := c
+outer:
+	for {
+		var rest []string
+		for q := cur; ; {
+			if r, err := filepath.EvalSymlinks(q); err == nil {
+				return filepath.Join(append([]string{r}, rest...)...)
+			}
+			if fi, err := os.Lstat(q); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+				t, err := os.Readlink(q)
+				if hops++; err != nil || hops > maxHops {
+					return filepath.Join(append([]string{q}, rest...)...)
+				}
+				if !filepath.IsAbs(t) {
+					dir := filepath.Dir(q)
+					if r, err := filepath.EvalSymlinks(dir); err == nil {
+						dir = r
+					}
+					t = filepath.Join(dir, t)
+				}
+				cur = filepath.Join(append([]string{filepath.Clean(t)}, rest...)...)
+				continue outer
+			}
+			parent := filepath.Dir(q)
+			if parent == q {
+				return filepath.Join(append([]string{q}, rest...)...)
+			}
+			rest = append([]string{filepath.Base(q)}, rest...)
+			q = parent
+		}
+	}
+}
+
+// Under reports whether any form of p equals or lies under any form of dir.
+// rel is the cleaned remainder relative to the matching form of dir ("." when
+// equal). Both paths must be absolute.
+func Under(p, dir string) (rel string, ok bool) {
+	if !filepath.IsAbs(p) || !filepath.IsAbs(dir) {
+		return "", false
+	}
+	pf := forms(p)
+	for _, d := range forms(dir) {
+		for _, x := range pf {
+			if x == d {
+				return ".", true
+			}
+			if under(x, d) {
+				r, err := filepath.Rel(d, x)
+				if err == nil {
+					return r, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+// Forms returns the cleaned p and, when it differs, its resolved form (see
+// Under). Callers that must act on every spelling of a path use it.
+func Forms(p string) []string { return forms(p) }
+
+// UnderAll is Under for every pair of forms: it returns each distinct rel of p
+// under dir, ordered with the lexical match first. It is empty when p is not
+// under dir. A rel of "." means p equals dir.
+func UnderAll(p, dir string) []string {
+	if !filepath.IsAbs(p) || !filepath.IsAbs(dir) {
+		return nil
+	}
+	var out []string
+	for _, d := range forms(dir) {
+		for _, x := range forms(p) {
+			rel := ""
+			switch {
+			case x == d:
+				rel = "."
+			case under(x, d):
+				r, err := filepath.Rel(d, x)
+				if err != nil {
+					continue
+				}
+				rel = r
+			default:
+				continue
+			}
+			if !slices.Contains(out, rel) {
+				out = append(out, rel)
+			}
+		}
+	}
+	return out
+}
+
+// Ignored reports whether p equals or lies under any entry of ignore.
+// Entries are absolute and already expanded.
+func Ignored(p string, ignore []string) bool {
+	for _, e := range ignore {
+		if _, ok := Under(p, e); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // CloudDirs returns the cloud-storage folders under home, as written and
@@ -141,6 +249,9 @@ func CloudDirs(home string) []string {
 }
 
 func under(p, dir string) bool {
+	if dir == string(filepath.Separator) {
+		return p != dir
+	}
 	return strings.HasPrefix(p, dir+string(filepath.Separator))
 }
 
@@ -194,6 +305,11 @@ func CheckTarget(p, home string) error {
 		return errors.New("invalid home")
 	}
 	pf, hf := forms(p), forms(home)
+	if firmlinkRoot != "" {
+		for _, h := range slices.Clone(hf) {
+			hf = append(hf, filepath.Join(firmlinkRoot, h))
+		}
+	}
 	var cloud []string
 	for _, h := range hf {
 		for _, c := range CloudDirs(h) {

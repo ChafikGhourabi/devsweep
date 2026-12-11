@@ -252,3 +252,34 @@ func TestAVDLstatErrorWarned(t *testing.T) {
 		t.Fatalf("warns %v", warns)
 	}
 }
+
+func TestAVDScopeAndRecheck(t *testing.T) {
+	e, root := newEnv(t, "")
+	custom := filepath.Join(t.TempDir(), "avdhome")
+	avd(t, custom, "Pixel_9", "")
+	e.Getenv = func(k string) string {
+		if k == "ANDROID_AVD_HOME" {
+			return custom
+		}
+		return ""
+	}
+	_ = root
+	cands := collect(t, e)
+	if len(cands) != 1 || cands[0].Scope != custom {
+		t.Fatalf("%+v", cands)
+	}
+	p := NewAVDs().(audit.Rechecker)
+	it := audit.Item{ID: "android-avds/Pixel_9"}
+	got, err := p.Recheck(context.Background(), e, it)
+	if err != nil || got.Busy {
+		t.Fatalf("%+v %v", got, err)
+	}
+	e.Runner.(*execx.FakeRunner).Out[psKey] = []byte("/sdk/emulator/qemu -avd Pixel_9\n")
+	got, err = p.Recheck(context.Background(), e, it)
+	if err != nil || !got.Busy {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := p.Recheck(context.Background(), e, audit.Item{ID: "android-avds/none"}); !errors.Is(err, audit.ErrGone) {
+		t.Fatalf("got %v", err)
+	}
+}

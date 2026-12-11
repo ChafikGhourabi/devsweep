@@ -126,6 +126,7 @@ func (s stale) resolveRoots(home string) (string, []string) {
 
 type project struct {
 	path      string
+	root      string   // scan root the project was found under
 	artifacts []string // names, in fixed order
 }
 
@@ -135,6 +136,7 @@ type walker struct {
 	home      string
 	rootDev   uint64
 	devOK     bool
+	root      string
 	skipPaths []string
 	found     map[string]project
 }
@@ -166,7 +168,7 @@ func (w *walker) walk(dir string, depth int) {
 	// Home, or a folder containing it, is never a project: a stray marker file
 	// there must not turn ~/.gradle into a "build folder".
 	if isProject && !under(w.home, dir) {
-		p := project{path: dir}
+		p := project{path: dir, root: w.root}
 		for _, a := range artifactNames {
 			if have[a] {
 				p.artifacts = append(p.artifacts, a)
@@ -328,6 +330,34 @@ func walkNewest(ctx context.Context, dir string, threshold time.Time) (newest ti
 	return newest, fresh, unreadable, nil
 }
 
+// inRepo reports whether .git exists (file or directory) in dir or any
+// ancestor up to the filesystem root.
+func inRepo(dir string) bool {
+	for d := filepath.Clean(dir); ; {
+		// Only a definite "does not exist" means no .git here; any other
+		// answer (EACCES, EIO, ...) is unknown, so assume a repo and let the
+		// git check decide.
+		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil || !errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+		parent := filepath.Dir(d)
+		if parent == d {
+			return false
+		}
+		d = parent
+	}
+}
+
+// untracked reports whether git knows no file under the artifact folder. Any
+// failure, or git being unavailable, means it cannot be said.
+func untracked(ctx context.Context, env audit.Env, useGit bool, project, artifact string) bool {
+	if !useGit {
+		return false
+	}
+	out, err := env.Runner.Run(ctx, "git", "-C", project, "ls-files", "--", artifact)
+	return err == nil && strings.TrimSpace(string(out)) == ""
+}
+
 func (s stale) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, error) {
 	home, roots := s.resolveRoots(env.Home)
 	if len(roots) == 0 {
@@ -344,6 +374,7 @@ func (s stale) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, e
 	useGit := audit.DevToolsAvailable(ctx, env)
 	for _, r := range roots {
 		w.setRoot(r)
+		w.root = r
 		w.walk(r, 0)
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -368,6 +399,23 @@ func (s stale) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, e
 		if !ok || fresh || last.IsZero() || !last.Before(threshold) {
 			continue
 		}
+		artifacts := p.artifacts
+		if inRepo(p.path) {
+			artifacts = nil
+			for _, a := range p.artifacts {
+				if untracked(ctx, env, useGit, p.path, a) {
+					artifacts = append(artifacts, a)
+				} else {
+					env.Warn("could not check git: " + filepath.Join(p.path, a))
+				}
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if len(artifacts) == 0 {
+				continue
+			}
+		}
 		display := p.path
 		// Outside home the suffix keeps an "abs/" prefix so it can never
 		// collide with a project of the same shape under home.
@@ -379,15 +427,16 @@ func (s stale) Collect(ctx context.Context, env audit.Env) ([]audit.Candidate, e
 		if suffix == "" || suffix == "." {
 			continue
 		}
-		paths := make([]string, len(p.artifacts))
-		for i, a := range p.artifacts {
+		paths := make([]string, len(artifacts))
+		for i, a := range artifacts {
 			paths[i] = filepath.Join(p.path, a)
 		}
 		out = append(out, audit.Candidate{
 			Suffix: suffix,
-			Name:   "Stale project " + display + " (" + strings.Join(p.artifacts, ", ") + ")",
+			Name:   "Stale project " + display + " (" + strings.Join(artifacts, ", ") + ")",
 			Risk:   rules.Review,
 			Paths:  paths,
+			Scope:  p.root,
 			Clean:  []string{},
 			Notes:  "Untouched for " + strconv.Itoa(int(now.Sub(last).Hours()/24)) + " days; reinstall or rebuild to restore",
 		})

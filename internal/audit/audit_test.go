@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ChafikGhourabi/devsweep/internal/execx"
+	"github.com/ChafikGhourabi/devsweep/internal/paths"
 	"github.com/ChafikGhourabi/devsweep/internal/rules"
 )
 
@@ -590,5 +592,182 @@ func TestAuditUnsafeEachChildDropped(t *testing.T) {
 	got := skipReasons(rep, "kids")
 	if len(got) != 1 || !strings.HasPrefix(got[0], "unsafe path: ") || !strings.HasSuffix(got[0], "(contains cloud storage)") {
 		t.Fatalf("skips %v", got)
+	}
+}
+
+func TestItemExcludeLists(t *testing.T) {
+	home := t.TempDir()
+	a := filepath.Join(home, "a")
+	write(t, filepath.Join(a, "f"), mib)
+	write(t, filepath.Join(a, "b", "f"), mib)
+	write(t, filepath.Join(a, "skip", "f"), mib)
+	e := env(home)
+	e.Ignore = []string{filepath.Join(a, "skip")}
+	rep := mustRun(t, []rules.Rule{rule("a", "x", rules.Safe, "~/a"), rule("b", "y", rules.Safe, "~/a/b")}, e)
+	ia, _ := byID(rep, "a")
+	ib, _ := byID(rep, "b")
+	want := []string{filepath.Join(a, "b"), filepath.Join(a, "skip")}
+	if !reflect.DeepEqual(ia.Exclude, want) {
+		t.Fatalf("A exclude %v want %v", ia.Exclude, want)
+	}
+	if ib.Exclude == nil || len(ib.Exclude) != 0 {
+		t.Fatalf("B exclude %#v", ib.Exclude)
+	}
+}
+
+// Cloud folders cannot sit inside a rule path (CheckTarget refuses a path
+// that contains one), so the cloud branch is checked on the helper.
+func TestExclusionsCloudDirsInside(t *testing.T) {
+	root := t.TempDir()
+	a := filepath.Join(root, "a")
+	write(t, filepath.Join(a, "Library", "CloudStorage", "x"), 1)
+	got := exclusions(a, []string{filepath.Join(a, "skip")}, []string{filepath.Join(a, "b")}, paths.CloudDirs(a))
+	want := []string{filepath.Join(a, "skip"), filepath.Join(a, "b"),
+		filepath.Join(a, "Library", "CloudStorage"), filepath.Join(a, "Library", "Mobile Documents")}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+}
+
+func TestItemExcludeIgnoreAnyForm(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	write(t, filepath.Join(home, "a", "f"), mib)
+	write(t, filepath.Join(home, "a", "skip", "f"), mib)
+	if err := os.Symlink(home, filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	e := env(home)
+	e.Ignore = []string{filepath.Join(root, "link", "a", "skip")}
+	rep := mustRun(t, []rules.Rule{rule("a", "x", rules.Safe, "~/a")}, e)
+	it, ok := byID(rep, "a")
+	if !ok {
+		t.Fatalf("%+v", rep)
+	}
+	if !reflect.DeepEqual(it.Exclude, []string{filepath.Join(home, "a", "skip")}) {
+		t.Fatalf("exclude %v", it.Exclude)
+	}
+	if !near(it.Bytes, mib) {
+		t.Fatalf("bytes %d: ignored folder must not count", it.Bytes)
+	}
+}
+
+func TestItemPathsOnlyOwned(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "shared", "f"), mib)
+	write(t, filepath.Join(home, "own", "f"), mib)
+	r1 := rule("one", "x", rules.Safe, "~/shared")
+	r2 := rule("two", "y", rules.Safe, "~/shared")
+	r2.Paths = append(r2.Paths, rules.PathSpec{Path: "~/own"})
+	rep := mustRun(t, []rules.Rule{r1, r2}, env(home))
+	it, ok := byID(rep, "two")
+	if !ok || !reflect.DeepEqual(it.Paths, []string{filepath.Join(home, "own")}) {
+		t.Fatalf("%+v", rep.Items)
+	}
+}
+
+func TestItemJSONHasNewFields(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "d", "f"), mib)
+	rep := mustRun(t, []rules.Rule{rule("r", "x", rules.Safe, "~/d")}, env(home))
+	b, err := json.Marshal(rep.Items[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{`"exclude":[]`, `"targets":[]`, `"scope":""`} {
+		if !strings.Contains(string(b), k) {
+			t.Errorf("missing %s in %s", k, b)
+		}
+	}
+}
+
+func TestAuditNewestSymlinkRoot(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "real", "f"), mib)
+	if err := os.MkdirAll(filepath.Join(home, "c"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "c", "lnk")
+	if err := os.Symlink(filepath.Join(home, "real"), link); err != nil {
+		t.Fatal(err)
+	}
+	r := rule("c", "x", rules.Review, "~/c")
+	r.EachChild, r.MinAgeDays = true, 30
+	rep := mustRun(t, []rules.Rule{r}, env(home))
+	if len(rep.Items) != 0 || !reflect.DeepEqual(allReasons(rep), []string{"could not check age: " + link}) {
+		t.Fatalf("%+v", rep)
+	}
+}
+
+func cmdRule(id string, paths ...string) rules.Rule {
+	r := rule(id, "x", rules.Safe, paths...)
+	r.Clean = rules.CleanSpec{Command: []string{"tool", "purge"}}
+	return r
+}
+
+func TestAuditCommandRulePartlyIgnoredSkipped(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "a", "f"), mib)
+	write(t, filepath.Join(home, "b", "f"), mib)
+	e := env(home)
+	e.Ignore = []string{filepath.Join(home, "b")}
+	rep := mustRun(t, []rules.Rule{cmdRule("r", "~/a", "~/b")}, e)
+	if len(rep.Items) != 0 {
+		t.Fatalf("items %+v", rep.Items)
+	}
+	want := "partly excluded: r (" + filepath.Join(home, "b") + ")"
+	if got := skipReasons(rep, "r"); !containsStr(got, want) {
+		t.Fatalf("skips %q, want %q", got, want)
+	}
+	// Without a clean command the surviving path is still offered.
+	rep = mustRun(t, []rules.Rule{rule("r", "x", rules.Safe, "~/a", "~/b")}, e)
+	if len(rep.Items) != 1 {
+		t.Fatalf("items %+v", rep.Items)
+	}
+}
+
+func TestAuditCommandRuleUnsafePathSkipped(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "a", "f"), mib)
+	rep := mustRun(t, []rules.Rule{cmdRule("r", "~/a", "~")}, env(home))
+	if len(rep.Items) != 0 {
+		t.Fatalf("items %+v", rep.Items)
+	}
+	want := "partly excluded: r (" + home + ")"
+	if got := skipReasons(rep, "r"); !containsStr(got, want) {
+		t.Fatalf("skips %q, want %q", got, want)
+	}
+}
+
+func containsStr(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func TestItemExcludeThroughInnerSymlink(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "a", "real", "keep", "f"), mib)
+	write(t, filepath.Join(home, "a", "real", "other"), mib)
+	if err := os.Symlink("real", filepath.Join(home, "a", "link")); err != nil {
+		t.Fatal(err)
+	}
+	e := env(home)
+	e.Ignore = []string{filepath.Join(home, "a", "link", "keep")}
+	rep := mustRun(t, []rules.Rule{rule("a", "x", rules.Safe, "~/a")}, e)
+	it, ok := byID(rep, "a")
+	if !ok {
+		t.Fatalf("%+v", rep)
+	}
+	for _, want := range []string{filepath.Join(home, "a", "link", "keep"), filepath.Join(home, "a", "real", "keep")} {
+		if !containsStr(it.Exclude, want) {
+			t.Errorf("exclude %v lacks %s", it.Exclude, want)
+		}
+	}
+	if !near(it.Bytes, mib) {
+		t.Fatalf("bytes %d: ignored data must not count", it.Bytes)
 	}
 }

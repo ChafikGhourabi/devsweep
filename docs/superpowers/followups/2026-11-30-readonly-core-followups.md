@@ -84,37 +84,37 @@ list into the next plans' Global Constraints or first task.
 - **HOW column:** backup items read `move to trash`, items with no paths and no
   command (Docker volumes) read `export to trash`.
 
-## Must fix in plan 3b (clean)
+## Must fix in plan 3b (clean): all closed by plan 3b
 
-- **Firmlink parents of home:** `CheckTarget("/System/Volumes/Data")` passes on macOS, because home's ancestors are only walked lexically (`/`, `/Users`). Also compare the firmlinked forms of home's ancestors (e.g. `/System/Volumes/Data/Users`, `/System/Volumes/Data`) by identity.
-- **Re-collect and re-check after symlink resolution.** Scope checks are
+- ~~CLOSED~~ (Task 1) **Firmlink parents of home:** `CheckTarget("/System/Volumes/Data")` passes on macOS, because home's ancestors are only walked lexically (`/`, `/Users`). Also compare the firmlinked forms of home's ancestors (e.g. `/System/Volumes/Data/Users`, `/System/Volumes/Data`) by identity.
+- ~~CLOSED~~ (Tasks 8, 11) **Re-collect and re-check after symlink resolution.** Scope checks are
   lexical; clean must re-run Collect and re-check, and never trust stored audit JSON.
-- **No-paths / no-clean items never count as deleted** (Docker volumes).
-- **Clean only the measured set.** `Item.Paths` keeps paths owned by another target.
-- **Clean-time `paths.CheckTarget` re-check (TOCTOU):** re-run the guard
+- ~~CLOSED~~ (Tasks 3, 6) **No-paths / no-clean items never count as deleted** (Docker volumes).
+- ~~CLOSED~~ (Tasks 3, 7) **Clean only the measured set.** `Item.Paths` keeps paths owned by another target.
+- ~~CLOSED~~ (Task 7) **Clean-time `paths.CheckTarget` re-check (TOCTOU):** re-run the guard
   immediately before acting, not only at audit time.
-- **Dangling symlinks in the partial-resolution walk:** a link inside a path
+- ~~CLOSED~~ (Task 1) **Dangling symlinks in the partial-resolution walk:** a link inside a path
   pointing at a missing cloud target is not followed by the walk.
-- **AVD intermediate symlinks:** `Lstat` checks only the last component and
+- ~~CLOSED~~ (Tasks 4, 7) **AVD intermediate symlinks:** `Lstat` checks only the last component and
   `within` is lexical; resolve and re-check before acting.
-- **Backup item with a clean command:** the HOW column shows only the command
+- ~~CLOSED~~ (Tasks 2, 3, 6) **Backup item with a clean command:** the HOW column shows only the command
   (no trash mention); pin the precedence with a test and decide the wording
   before clean acts on it. A non-backup item with no paths and no command reads
   "delete"; decide whether that state should be rejected.
-- **Config warnings** (`project_roots` drops) show only in `doctor`; check
+- ~~CLOSED~~ (Task 11) **Config warnings** (`project_roots` drops) show only in `doctor`; check
   against "every drop leaves a skip reason".
-- **Rule files ignore a second YAML document** (safer, but inconsistent).
-- **`size.Newest` / min_age time:** a symlink or non-dir root returns zero time
+- ~~CLOSED~~ (Task 2) **Rule files ignore a second YAML document** (safer, but inconsistent).
+- ~~CLOSED~~ (Task 3) **`size.Newest` / min_age time:** a symlink or non-dir root returns zero time
   (looks old); decide before clean uses it.
-- **Ignore matching must use every path form:** an `ignore` entry is compared
+- ~~CLOSED~~ (Tasks 1, 2, 3) **Ignore matching must use every path form:** an `ignore` entry is compared
   lexically, so a symlinked `$HOME` can miss it; match against every form
   (cleaned, resolved, partially resolved). Reject glob and relative `ignore`
   entries.
-- **stale-projects must not offer git-tracked `build`/`dist`/`target`:** check
+- ~~CLOSED~~ (Task 4) **stale-projects must not offer git-tracked `build`/`dist`/`target`:** check
   `git check-ignore` / `git ls-files` before offering a folder.
-- **Tool clean commands must act exactly on the measured set** (a command such
+- ~~CLOSED~~ (Tasks 2, 10) **Tool clean commands must act exactly on the measured set** (a command such
   as `docker system prune` can touch more than the paths listed).
-- **`Resolve` dedupes by cleaned path only:** symlinked parents can list the
+- ~~CLOSED~~ (Task 2) **`Resolve` dedupes by cleaned path only:** symlinked parents can list the
   same children twice; dedupe by identity.
 
 ## Later / polish

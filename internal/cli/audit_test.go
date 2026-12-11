@@ -317,11 +317,14 @@ func TestJSONContractSnakeCase(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.Items) != 1 {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	for _, k := range []string{"paths", "clean", "unreadable"} {
+	for _, k := range []string{"paths", "clean", "unreadable", "exclude", "targets"} {
 		v, ok := rep.Items[0][k].([]any)
 		if !ok || (k != "paths" && len(v) != 0) {
 			t.Errorf("%s should be an array, got %#v", k, rep.Items[0][k])
 		}
+	}
+	if sc, ok := rep.Items[0]["scope"].(string); !ok || sc != "" {
+		t.Errorf("scope should be an empty string, got %#v", rep.Items[0]["scope"])
 	}
 }
 
@@ -461,5 +464,42 @@ func TestInspectShowsSkipsWithItems(t *testing.T) {
 		if !strings.Contains(out, "kids/old") || !strings.Contains(out, "kids: newer than 30 days") {
 			t.Errorf("inspect %s: want the kept item and the skip reason:\n%s", arg, out)
 		}
+	}
+}
+
+func TestIgnoreExpandedMustBeAbsolute(t *testing.T) {
+	deps, _ := fixture(t)
+	deps.Env.Getenv = func(k string) string {
+		if k == "X" {
+			return "rel"
+		}
+		return ""
+	}
+	if err := os.MkdirAll(deps.Dirs.Config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "ignore:\n  - \"$X/p\"\n"
+	if err := os.WriteFile(filepath.Join(deps.Dirs.Config, "config.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := run(t, deps, "audit")
+	want := `config: ignore entry "$X/p": must be an absolute path`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+func TestAuditPrintsConfigWarnings(t *testing.T) {
+	deps, _ := fixture(t)
+	if err := os.MkdirAll(deps.Dirs.Config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "project_roots: [\"$DEVSWEEP_UNSET_TEST_VAR/x\"]\n"
+	if err := os.WriteFile(filepath.Join(deps.Dirs.Config, "config.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, errs, err := run(t, deps, "audit")
+	if err != nil || !strings.Contains(errs, "warning: project_roots entry") {
+		t.Errorf("%v %q", err, errs)
 	}
 }

@@ -118,3 +118,80 @@ func TestBuiltinCleanCommands(t *testing.T) {
 		}
 	}
 }
+
+var cleanCommandScope = map[string]string{
+	"uv-cache":        "uv cache prune removes only entries in the uv cache folder",
+	"pip-cache":       "pip cache purge removes only the pip cache folder",
+	"npm-cache":       "npm cache clean removes only the _cacache folder",
+	"pnpm-store":      "pnpm store prune removes only unreferenced packages in the store",
+	"yarn-cache":      "yarn cache clean removes only the yarn cache folder",
+	"bun-cache":       "bun pm cache rm removes only the bun install cache",
+	"go-build-cache":  "go clean -cache removes only the build cache",
+	"go-mod-cache":    "go clean -modcache removes only the module cache",
+	"cocoapods-cache": "pod cache clean --all removes only the CocoaPods cache",
+	"conda-pkgs":      "conda clean -a -y removes only package tarballs and caches in pkgs",
+}
+
+func TestBuiltinCleanCommandsScoped(t *testing.T) {
+	rs, err := rules.LoadBuiltin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	have := map[string]bool{}
+	for _, r := range rs {
+		if len(r.Clean.Command) == 0 {
+			continue
+		}
+		have[r.ID] = true
+		if cleanCommandScope[r.ID] == "" {
+			t.Errorf("rule %q has a clean command with no scope entry", r.ID)
+		}
+	}
+	for id := range cleanCommandScope {
+		if !have[id] {
+			t.Errorf("scope entry %q has no clean command", id)
+		}
+	}
+	for _, r := range rs {
+		if r.ID == "homebrew-cache" && len(r.Clean.Command) > 0 {
+			t.Error("homebrew-cache must have no clean command")
+		}
+	}
+}
+
+func TestBuiltinBackupRulesHaveNoCommand(t *testing.T) {
+	rs, err := rules.LoadBuiltin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rs {
+		if r.Risk == rules.Backup && len(r.Clean.Command) > 0 {
+			t.Errorf("backup rule %q has a clean command", r.ID)
+		}
+	}
+}
+
+func TestClaudeProjectsPolicy(t *testing.T) {
+	rs, err := rules.LoadBuiltin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, r := range rs {
+		switch r.ID {
+		case "claude-projects":
+			found++
+			if r.MinAgeDays != 30 || len(r.Busy.Processes) != 0 || len(r.Busy.Ports) != 0 {
+				t.Errorf("claude-projects: %+v", r)
+			}
+		case "claude-mem":
+			found++
+			if !slices.Equal(r.Busy.Processes, []string{"worker-service"}) || !slices.Equal(r.Busy.Ports, []int{37777}) {
+				t.Errorf("claude-mem busy: %+v", r.Busy)
+			}
+		}
+	}
+	if found != 2 {
+		t.Fatalf("found %d of 2 rules", found)
+	}
+}

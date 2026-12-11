@@ -52,7 +52,7 @@ func TestProviderPathCandidateMeasured(t *testing.T) {
 
 func TestProviderReportedCandidate(t *testing.T) {
 	home := t.TempDir()
-	p := fake(Candidate{Suffix: "r", Name: "R", Risk: rules.Safe, Bytes: 5 << 20})
+	p := fake(Candidate{Suffix: "r", Name: "R", Risk: rules.Safe, Bytes: 5 << 20, Clean: []string{"x"}})
 	rep := mustRun(t, nil, withProviders(env(home), p))
 	it, ok := byID(rep, "fake/r")
 	if !ok {
@@ -151,7 +151,7 @@ func TestProviderOtherOSSilent(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		other = "darwin"
 	}
-	p := fake(Candidate{Suffix: "r", Name: "R", Risk: rules.Safe, Bytes: mib})
+	p := fake(Candidate{Suffix: "r", Name: "R", Risk: rules.Safe, Bytes: mib, Clean: []string{"x"}})
 	p.info.Platforms = []string{other}
 	rep := mustRun(t, nil, withProviders(env(t.TempDir()), p))
 	if len(rep.Items) != 0 || len(rep.Skipped) != 0 {
@@ -310,7 +310,7 @@ func TestProviderInvalidRiskDropped(t *testing.T) {
 
 func TestNilProviderIgnored(t *testing.T) {
 	rep := mustRun(t, nil, withProviders(env(t.TempDir()), nil,
-		fake(Candidate{Suffix: "r", Name: "R", Risk: rules.Safe, Bytes: 1 << 20})))
+		fake(Candidate{Suffix: "r", Name: "R", Risk: rules.Safe, Bytes: 1 << 20, Clean: []string{"x"}})))
 	if _, ok := byID(rep, "fake/r"); !ok {
 		t.Fatalf("items = %v", rep.Items)
 	}
@@ -366,5 +366,96 @@ func TestProviderPartlyIgnoredWithCleanDropped(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Fatalf("missing skips %v in %v", want, got)
+	}
+}
+
+func allReasons(rep Report) []string {
+	var out []string
+	for _, s := range rep.Skipped {
+		out = append(out, s.Reason)
+	}
+	return out
+}
+
+func TestProviderNothingToClean(t *testing.T) {
+	home := t.TempDir()
+	rep := mustRun(t, nil, withProviders(env(home),
+		fake(Candidate{Suffix: "n", Name: "N", Risk: rules.Review, Bytes: 10})))
+	if len(rep.Items) != 0 || !reflect.DeepEqual(allReasons(rep), []string{"nothing to clean"}) {
+		t.Fatalf("%+v", rep)
+	}
+	rep = mustRun(t, nil, withProviders(env(home),
+		fake(Candidate{Suffix: "v", Name: "V", Risk: rules.Backup, Bytes: 10})))
+	if _, ok := byID(rep, "fake/v"); !ok {
+		t.Fatalf("backup without clean must be kept: %+v", rep)
+	}
+}
+
+func TestProviderBackupWithCleanDropped(t *testing.T) {
+	home := t.TempDir()
+	rep := mustRun(t, nil, withProviders(env(home),
+		fake(Candidate{Suffix: "b", Name: "B", Risk: rules.Backup, Bytes: 10, Clean: []string{"x"}})))
+	if len(rep.Items) != 0 || !reflect.DeepEqual(allReasons(rep), []string{"invalid: backup with a clean command"}) {
+		t.Fatalf("%+v", rep)
+	}
+}
+
+func TestProviderTargetsAndScopeCarried(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "data")
+	write(t, filepath.Join(dir, "a.bin"), mib)
+	rep := mustRun(t, nil, withProviders(env(home), fake(
+		Candidate{Suffix: "r", Name: "R", Risk: rules.Safe, Bytes: 10, Clean: []string{"x"}, Targets: []string{"t1", "t2"}},
+		Candidate{Suffix: "p", Name: "P", Risk: rules.Safe, Paths: []string{dir}, Scope: "sim"},
+	)))
+	r, _ := byID(rep, "fake/r")
+	p, _ := byID(rep, "fake/p")
+	if !reflect.DeepEqual(r.Targets, []string{"t1", "t2"}) || r.Scope != "" || r.Exclude == nil {
+		t.Fatalf("%+v", r)
+	}
+	if p.Scope != "sim" || p.Targets == nil || len(p.Targets) != 0 {
+		t.Fatalf("%+v", p)
+	}
+}
+
+// flipProvider returns first on its first Collect and next afterwards.
+type flipProvider struct {
+	calls int
+	first []Candidate
+	next  []Candidate
+}
+
+func (f *flipProvider) Info() ProviderInfo {
+	return ProviderInfo{ID: "fake", Name: "Fake", Category: "tools"}
+}
+func (f *flipProvider) Collect(context.Context, Env) ([]Candidate, error) {
+	f.calls++
+	if f.calls == 1 {
+		return f.first, nil
+	}
+	return f.next, nil
+}
+
+func TestRecheckByCollect(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	e := env(home)
+	it := Item{ID: "fake/x", Targets: []string{"a", "b", "c"}}
+
+	p := &flipProvider{calls: 1, next: []Candidate{{Suffix: "x", Busy: true, BusyReason: "running", Targets: []string{"b", "c", "d"}}}}
+	rc, err := RecheckByCollect(ctx, e, p, it)
+	if err != nil || !rc.Busy || rc.BusyReason != "running" || !reflect.DeepEqual(rc.Targets, []string{"b", "c"}) {
+		t.Fatalf("%+v %v", rc, err)
+	}
+
+	p = &flipProvider{calls: 1, next: []Candidate{{Suffix: "y"}}}
+	if _, err := RecheckByCollect(ctx, e, p, it); !errors.Is(err, ErrGone) {
+		t.Fatalf("err %v", err)
+	}
+
+	p = &flipProvider{calls: 1, next: []Candidate{{Suffix: "s", Paths: []string{"/x"}, Targets: nil}}}
+	rc, err = RecheckByCollect(ctx, e, p, Item{ID: "fake/s"})
+	if err != nil || rc.Targets != nil {
+		t.Fatalf("%+v %v", rc, err)
 	}
 }

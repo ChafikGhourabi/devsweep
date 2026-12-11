@@ -6,9 +6,9 @@
 {"Repository":"<none>","Tag":"<none>","ID":"sha256:eeee","Size":"50MB","SharedSize":"0B","UniqueSize":"50MB","Containers":"0"}
 ],
 "Containers":[
-{"Names":"demo-one","Image":"example/app:latest","State":"exited","Size":"1.5kB (virtual 110MB)"},
-{"Names":"demo-two","Image":"example/web:1.0","State":"created","Size":"2kB"},
-{"Names":"demo-run","Image":"example/base:1","State":"running","Size":"5kB"}
+{"ID":"c0ffee01","Names":"demo-one","Image":"example/app:latest","State":"exited","Size":"1.5kB (virtual 110MB)"},
+{"ID":"c0ffee02","Names":"demo-two","Image":"example/web:1.0","State":"created","Size":"2kB"},
+{"ID":"c0ffee03","Names":"demo-run","Image":"example/base:1","State":"running","Size":"5kB"}
 ],
 "Volumes":[
 {"Name":"demo_db_data","Links":"0","Size":"100MB","Driver":"local"},

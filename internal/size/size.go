@@ -376,7 +376,7 @@ func Newest(ctx context.Context, root string, skip []string, after time.Time) (t
 		if fi.Mode().IsRegular() {
 			return fi.ModTime(), nil
 		}
-		return time.Time{}, nil
+		return time.Time{}, fmt.Errorf("%s: %w", abs, ErrIncomplete)
 	}
 	if _, skipped := skipSet[abs]; skipped || sameAsAny(fi, skipFi) {
 		return time.Time{}, nil
