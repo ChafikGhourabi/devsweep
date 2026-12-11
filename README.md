@@ -21,7 +21,7 @@ tar xzf devsweep_*_darwin_arm64.tar.gz && ./devsweep version
 
 `gh attestation verify` proves the archive was built by this repository's release workflow. If you downloaded with a browser on macOS, clear the quarantine flag first: `xattr -d com.apple.quarantine devsweep`.
 
-### From source (Go 1.27.4+)
+### From source (Go 1.27.5+)
 
 ```sh
 go install github.com/ChafikGhourabi/devsweep/cmd/devsweep@latest
