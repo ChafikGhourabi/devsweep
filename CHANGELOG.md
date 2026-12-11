@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.4](https://github.com/ChafikGhourabi/devsweep/compare/v0.1.3...v0.1.4) (2026-12-11)
+
+
+### Features
+
+* add devsweep clean, trash and action log ([#8](https://github.com/ChafikGhourabi/devsweep/issues/8)) ([387b9ab](https://github.com/ChafikGhourabi/devsweep/commit/387b9abf05c5608d1f17e4cda15bc13e2600f909))
+
+
+### Bug Fixes
+
+* build with Go 1.27.5 for encoding/json fix (GO-2026-7038) ([#10](https://github.com/ChafikGhourabi/devsweep/issues/10)) ([9084abe](https://github.com/ChafikGhourabi/devsweep/commit/9084abe1142fad0b0a5d91bb3efb80b6ac2af786))
+
 ## [0.1.3](https://github.com/ChafikGhourabi/devsweep/compare/v0.1.2...v0.1.3) (2026-12-10)
 
 
